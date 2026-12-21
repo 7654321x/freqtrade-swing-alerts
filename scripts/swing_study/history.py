@@ -8,12 +8,12 @@ import pandas as pd
 from freqtrade.strategy.chan_structure import SECONDS
 from freqtrade.strategy.price_action import validated_bars
 from scripts.check_swing_alerts import ROOT, SAMPLES
+from scripts.swing_study.inputs import FRAMES as FRAMES
 
 
 OUTPUT = ROOT / "swing_study"
 COINS = ("BTC", "ETH", "SKHYNIX", "MU", "SNDK")
 CORE = COINS[:2]
-FRAMES = ("5m", "15m", "1h", "4h", "1d")
 STEP = pd.Timedelta(minutes=5)
 START = pd.Timestamp("2026-12-14", tz="UTC")
 OHLCV = ("open", "high", "low", "close", "volume")
@@ -25,13 +25,21 @@ class Market:
     funding: pd.Series  # signed credit per unit of a short at each settlement
 
 
-def read_market(folder, coin):
+def read_market(folder, coin, *, complete_days=False):
     root = ROOT / folder / "futures"
     prefix = f"{coin}_USDT_USDT-"
     bars, rates, marks = (
         pd.read_feather(root / (prefix + name + ".feather"))
         for name in ("5m-futures", "1h-funding_rate", "1h-mark")
     )
+    if complete_days and not bars.empty:
+        # The exchange can return part of today even with a UTC stop date.
+        start = bars.date.iloc[0].ceil("D")
+        end = min(bars.date.iloc[-1] + STEP, pd.Timestamp.now(tz="UTC")).floor("D")
+        bars, rates, marks = (
+            frame.loc[(frame.date >= start) & (frame.date < end)].reset_index(drop=True)
+            for frame in (bars, rates, marks)
+        )
     return validate_market(bars, rates, marks, coin)
 
 

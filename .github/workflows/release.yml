@@ -8,14 +8,19 @@ on:
       - "**.md"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: swing-alerts-release
   queue: max
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
   release:
+    needs: verify
+    permissions:
+      contents: write
     if: github.repository == '7654321x/freqtrade-swing-alerts'
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -8,6 +8,7 @@ from freqtrade.strategy.chan_momentum import kdj_lines, macd_lines
 from freqtrade.strategy.swing_entries import FOLLOW_BARS
 
 
+FACTOR_VERSION = "swing-factors-v1"
 WINDOW = 64
 FEATURES = (
     "peak_rsi",

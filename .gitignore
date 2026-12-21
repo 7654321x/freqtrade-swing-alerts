@@ -135,6 +135,9 @@ docker-compose-*.yml
 !/requirements*.txt
 !/main.py
 !/swing_viewer.py
+!/Dockerfile
+!/.dockerignore
+!/docker-compose.yml
 !/启动4H顶底预警.cmd
 !/启动4H模拟机器人.cmd
 
@@ -143,6 +146,8 @@ docker-compose-*.yml
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/release.yml
+!/.github/workflows/ci.yml
+!/.github/swing-main-ruleset.json
 
 !/freqtrade/
 !/freqtrade/rpc/api_server/ui/fallback_file.html
@@ -153,6 +158,8 @@ docker-compose-*.yml
 
 !/user_data/
 /user_data/*
+!/user_data/config-futures-dryrun.example.json
+!/user_data/config-swing4h-dryrun.example.json
 !/user_data/strategies/
 /user_data/strategies/*
 !/user_data/strategies/Swing4hPaper.py
@@ -171,6 +178,12 @@ docker-compose-*.yml
 !/scripts/check_swing*.py
 !/scripts/check_swing_bands.mjs
 !/scripts/swing_study/
+!/scripts/init_swing_paper.py
+!/scripts/download_swing_data.py
+!/scripts/run_alert_notifier.py
+!/scripts/batch_swing_study.py
+!/scripts/start_viewer.sh
+!/scripts/start_paper_bot.sh
 
 !/tests/
 /tests/*
@@ -183,6 +196,7 @@ docker-compose-*.yml
 !/tests/strategy/__init__.py
 !/tests/rpc/swing_alerts.test.mjs
 !/tests/rpc/test_swing*.py
+!/tests/rpc/test_alert_notifier.py
 !/tests/rpc/test_chan_market.py
 !/tests/strategy/test_swing*.py
 !/tests/strategy/test_chan_structure.py

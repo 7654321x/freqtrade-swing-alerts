@@ -1,0 +1,37 @@
+services:
+  swing-viewer:
+    build: .
+    command: ["python", "swing_viewer.py", "--no-browser"]
+    environment:
+      SWING_VIEWER_HOST: "0.0.0.0"
+      SWING_VIEWER_PORT: "8097"
+      SWING_VIEWER_ALLOWED_HOSTS: "${SWING_VIEWER_ALLOWED_HOSTS:-127.0.0.1,localhost}"
+    ports:
+      - "127.0.0.1:${SWING_VIEWER_PORT:-8097}:8097"
+    restart: unless-stopped
+
+  alert-notifier:
+    profiles: ["alerts"]
+    build: .
+    command: ["python", "scripts/run_alert_notifier.py"]
+    environment:
+      ALERT_SYMBOLS: "${ALERT_SYMBOLS:-BTCUSDT,ETHUSDT}"
+      ALERT_WEBHOOK_URL: "${ALERT_WEBHOOK_URL:-}"
+      ALERT_WEBHOOK_FORMAT: "${ALERT_WEBHOOK_FORMAT:-auto}"
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+    volumes:
+      - alert-state:/app/user_data
+    restart: unless-stopped
+
+  swing4h-paper:
+    profiles: ["paper"]
+    build: .
+    user: "${SWING_UID:-1000}:${SWING_GID:-1000}"
+    command: ["python", "-m", "freqtrade", "trade", "--config", "user_data/config-swing4h-dryrun.json", "--strategy", "Swing4hPaper", "--dry-run"]
+    volumes:
+      - ./user_data:/app/user_data
+    restart: unless-stopped
+
+volumes:
+  alert-state:

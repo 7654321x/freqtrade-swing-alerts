@@ -1,0 +1,12 @@
+{
+  "add_config_files": ["config-futures-dryrun.example.json"],
+  "bot_name": "Swing 4H Paper",
+  "strategy": "Swing4hPaper",
+  "timeframe": "4h",
+  "swing_atr_sizing": false,
+  "swing_atr_risk_usdt": 4.5,
+  "dry_run": true,
+  "initial_state": "running",
+  "db_url": "sqlite:///user_data/swing4h-paper.sqlite",
+  "api_server": {"listen_ip_address": "127.0.0.1"}
+}

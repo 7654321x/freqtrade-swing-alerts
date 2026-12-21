@@ -11,30 +11,101 @@
 | 趋势和动能 | 在主图查看布林带与趋势，副图可切换 MACD、KDJ、RSI。 |
 | 模拟策略 | [Swing4hPaper](user_data/strategies/Swing4hPaper.py) 仅允许模拟盘和回测。看板中的盘中预警不会触发交易。 |
 
+## 快速开始
+
 ### 启动只读看板
 
-使用满足 [项目依赖](pyproject.toml) 的 Python 3.11 或更高版本，在项目根目录运行。独立查看器只监听本机端口，使用币安公开行情，无需交易账户密钥，也不启动交易机器人。
+使用满足 [项目依赖](pyproject.toml) 的 Python 3.11 或更高版本，在项目根目录运行。独立查看器默认只监听本机端口，使用币安公开行情，无需交易账户密钥，也不启动交易机器人。
 
 ```sh
 python -m uvicorn swing_viewer:app --host 127.0.0.1 --port 8097
 ```
 
-打开 [本机预警页](http://127.0.0.1:8097/swing-alerts)。浏览器需保持运行才能接收盘中提醒。Windows 下已有项目虚拟环境的用户也可双击 `启动4H顶底预警.cmd`。
+打开 [本机预警页](http://127.0.0.1:8097/swing-alerts)。页内提醒需要保持浏览器运行，也可以单独运行后台预警。Windows 下已有项目虚拟环境的用户可双击 `启动4H顶底预警.cmd`。
+
+### 初始化 4H 模拟盘和历史行情
+
+在全新工作区执行以下命令。已有配置时跳过第一步。初始化只复制两份 `.example.json`，改好文件引用，为 127.0.0.1:8087 生成独立登录凭据，保存在本机的 `user_data/config-futures-dryrun.json`。任一目标已存在就拒绝覆盖。不要填写交易所密钥。
+
+```sh
+python scripts/init_swing_paper.py
+python scripts/download_swing_data.py
+python -m freqtrade trade --config user_data/config-swing4h-dryrun.json --dry-run
+```
+
+也可在空目录结构中手工复制，以下方式默认关闭机器人 API。复制后将第二个文件的 `add_config_files` 改为 `["config-futures-dryrun.json"]`。
+
+```sh
+cp -n user_data/config-futures-dryrun.example.json user_data/config-futures-dryrun.json
+cp -n user_data/config-swing4h-dryrun.example.json user_data/config-swing4h-dryrun.json
+```
+
+Windows 可用 `启动4H模拟机器人.cmd` 代替最后的交易命令，不要同时启动两个机器人。模板合并后为 1000 USDT 虚拟资金、每笔 150、最多两笔，BTC 和 ETH 永续逐仓，策略沿用框架默认 1 倍杠杆。
+
+下载独立使用公开模板，默认取最近 365 个完整 UTC 日的 5m、15m、1h、4h、1d 和标记价、资金费，写到 `user_data/data/swing/futures/`。已有数据时按需回填再追加。可用 `python scripts/download_swing_data.py --pairs BTC ETH SOL --days 90` 自定义，增加 `--preview` 只查看命令。下载不改变交易白名单，未覆盖请求时段会返回失败。
+
+### 后台预警
+
+需要 Node.js 22.12+ 和 Python 项目环境。在根目录运行 `python scripts/run_alert_notifier.py --once --dry-run` 扫描一轮，只预览，不写回执、不发送。配置好下表的进程环境变量后，运行 `python scripts/run_alert_notifier.py` 才会持续推送，每轮结束后默认等 30 秒，可用 `--interval` 修改。脚本不会自行加载磁盘上的 `.env`。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `ALERT_SYMBOLS` | 默认 `BTCUSDT,ETHUSDT`，每个合约独立检查五个周期。 |
+| `ALERT_WEBHOOK_URL` | HTTPS 机器人地址。按域名识别[飞书](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)和[钉钉](https://open.dingtalk.com/document/robots/custom-robot-access)，其他地址接收包含 text 和事件字段的 JSON。支持无额外签名的文本机器人。 |
+| `ALERT_WEBHOOK_FORMAT` | 可选 `auto`、`feishu`、`dingtalk`、`json`。 |
+| `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` | [Telegram](https://core.telegram.org/bots/api#sendmessage) 需同时设置两项，可与 Webhook 并用。 |
+
+后台通过 Node 直接调用图表的 `bollingerStudy`。启动时只检查当前未收盘预警和最近 180 秒内的最新收盘确认，不补发历史。通知中的时间为 UTC，K 线起点不代表首次触发时刻。每次请求超时 8 秒，失败再试 3 次。默认在 `user_data/swing_alerts_state.sqlite` 按合约、周期、信号类型及方向、K 线起点分别保存各渠道的成功回执。失败的渠道在有效期内可再次尝试，超时或远端收到后本地提交前崩溃仍可能重复。连续停机可能漏报。预警与交易完全分开。
+
+### Linux、macOS 与容器
+
+在已有依赖环境运行 `sh scripts/start_viewer.sh` 或 `sh scripts/start_paper_bot.sh`。脚本优先使用 `.venv/bin/python`，也可指定 `PYTHON`。机器人要求先完成本机初始化，始终传入 `--dry-run`。Windows 的两个启动脚本保持不变。
+
+看板以 `python swing_viewer.py --no-browser` 启动时读取 `SWING_VIEWER_HOST`、`SWING_VIEWER_PORT` 和 `SWING_VIEWER_ALLOWED_HOSTS`，默认值分别为 `127.0.0.1`、`8097` 和 `127.0.0.1,localhost`。允许主机列表使用逗号分隔的明确域名或 IPv4，不含协议、端口和通配符。独立看板无登录页，对外提供访问时在反向代理设置认证和 HTTPS，并把代理转发的 Host 加入允许列表。
+
+在已具备 Docker Compose 的机器上，`docker compose up -d --build` 默认只开本机只读看板，宿主机端口可用 `SWING_VIEWER_PORT` 覆盖。两个可选服务采用 [Compose profiles](https://docs.docker.com/compose/how-tos/profiles/)，按需单独启用。
+
+- `docker compose --profile alerts up -d --build` 会按环境变量发送真实提醒，回执存在独立的 `alert-state` 卷。不要和本机通知进程同时运行，两个数据库不会互相去重。
+- `docker compose --profile paper up -d --build` 会运行模拟盘。先在宿主机准备本地配置，停止同一配置的其他实例。仅模拟盘挂载 `./user_data`，Linux 下可设置 `SWING_UID`、`SWING_GID` 对应文件所有者，默认均为 1000。未映射机器人 API 端口。
+- `docker compose --profile alerts --profile paper down` 停止这组服务并保留回执卷。构建上下文排除了本机配置、私有数据和已安装的 FreqUI。
+
+### 五周期滚动回测
+
+前面的默认下载可直接配合 `python scripts/batch_swing_study.py --pairs BTC ETH`。下列命令用于十个合约的完整实验，数据和报告均保存在本机。
+
+```sh
+python scripts/download_swing_data.py --pairs BTC ETH SOL BNB XRP DOGE ADA LINK LTC AVAX
+python scripts/batch_swing_study.py --train-days 180 --test-days 30
+```
+
+脚本默认读取 `user_data/data/swing/futures/`，可用 `--pairs`、`--timeframes 1h 4h` 和 `--datadir` 调整。使用共同覆盖的完整 UTC 日，逐笔信号由连续 5 分钟数据聚合，开仓取信号收盘后的下一根开盘。每交易对和周期分别限制一笔持仓。所有合约使用同一组日期，每个周期单独选规则。最近 365 天按默认参数生成 6 轮，最早的 5 天用于预热。日线等长周期的因子需积累 64 根，未就绪时不进入趋势过滤组。
+
+- 训练段比较原顶空规则和只保留下跌、震荡环境的规则。后者至少有 30 笔，且净收益为正并高于原规则时才选用。下一段固定规则，测试段之间不重叠。需要到下一段才能完整观察的 6 根持有期一律剔除。
+- 每笔独立名义仓位 150 USDT，止损 3%，目标 6%，计入单边 0.05% 手续费、0.02% 滑点及历史资金费。跨币统计没有模拟共用资金上限，不能当作 1000 USDT 账户收益。这里评估的是顶空信号，未加入多单或 ATR 仓位。
+- `user_data/study_reports/` 中的 UTC 时间戳 JSON 和 CSV 记录因子版本、参数和各轮结果。筛选 `sample=oos`、`coin=ALL` 对比 `base` 和 `selected`。净收益和已实现回撤单位为 USDT，`under_30=true` 表示样本不足 30 笔。相关币种的信号可能同时出现，样本数不代表独立观察次数。
+
+### 4H 模拟盘的可选 ATR 仓位
+
+`swing_atr_sizing` 默认关闭。开启时，在本机模拟配置中设为 JSON 布尔值 `true`，`swing_atr_risk_usdt` 设为正数，模板为 4.5。只取连续 15 根已收盘 4H 线，用前一收盘价计算后 14 根真实波幅的均值。仓位上限为风险预算除以 `max(止损绝对值, 2 × ATR × 杠杆 / 入场价)`，再取原建议仓位和可用上限中较小者。低于交易所最小值、数据断档或过期时跳过该次入场。此开关不移动止损，跳空和费用可能使实际损失超过预算。
 
 ### 源码范围与复核
 
-- 仓库包含修改过的框架源码、图表组件、[FreqUI 源码补丁](freqtrade/rpc/api_server/ui/source-patches/README.md)、研究脚本和测试。独立看板不需要预装 FreqUI。使用嵌入式面板和模拟机器人需要另行准备 FreqUI 与本机模拟配置。
+- 仓库包含修改过的框架源码、图表组件、[FreqUI 源码补丁](freqtrade/rpc/api_server/ui/source-patches/README.md)、研究脚本和测试。独立看板和命令行模拟机器人不需要预装 FreqUI。使用嵌入式面板时需另行准备 FreqUI。
 - 个人策略、交易所凭据、登录配置、数据库、历史行情和回测输出均不随源码发布。文档中的本地配置及报告路径仅用于复现。通用回测的自定义规则可用，个人「策略1」需自行提供。
 - 测试使用 Python 的 unittest 和支持 ES 模块的 Node.js。以下命令在仓库根目录执行，不读取币安账户。
 
 ```sh
 node --test tests/rpc/swing_alerts.test.mjs
-python -m unittest tests.strategy.test_price_action tests.strategy.test_check_swing_alerts tests.strategy.test_swing4h_paper tests.strategy.test_chan_structure tests.strategy.test_swing_top_short tests.strategy.test_swing_study tests.rpc.test_swing_alerts tests.rpc.test_swing_annotations tests.rpc.test_chan_market tests.rpc.test_swing_research
+python -m unittest discover -s tests
 ```
 
-### 发布方式
+### 测试门禁与发布
 
-[发布工作流](.github/workflows/release.yml)在代码推送到 `main` 后自动为对应提交创建数字标签和同名 Release，依次为 `1.0`、`1.1`、`1.2`。一次推送对应一个版本。仅修改 Markdown 或 `docs/` 时跳过。重新运行同一次工作流保留原编号，遇到指向其他提交的同名标签会停止。序号来自 [GitHub Actions 工作流运行编号](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)，失败后未重跑的编号可能留空。
+[CI](.github/workflows/ci.yml) 在 push 和 pull request 时执行前端、Python、Shell 语法和 Compose 配置检查。[发布工作流](.github/workflows/release.yml) 通过 [可复用工作流](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows) 要求同一提交通过检查后，才允许自动创建标签和 Release。测试任务仅有源码读取权限。
+
+合并拦截需要在 GitHub 启用[仓库规则集](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)。首次 CI 正常运行后，在 Settings → Rules → Rulesets 导入 [main 分支规则模板](.github/swing-main-ruleset.json)，核对必需检查为 `swing-tests` 并启用。只保存本地文件不会改变远端配置。规则启用后，更新 main 需要先在其他分支通过检查。
+
+代码推送到 `main` 并通过检查后，工作流自动为对应提交创建数字标签和同名 Release，依次为 `1.0`、`1.1`、`1.2`。一次推送对应一个版本。仅修改 Markdown 或 `docs/` 时跳过。重新运行同一次工作流保留原编号，遇到指向其他提交的同名标签会停止。序号来自 [GitHub Actions 工作流运行编号](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)，失败后未重跑的编号可能留空。
 
 ### 许可和风险
 

@@ -59,16 +59,9 @@ def public_klines(symbol: str, limit: int = 499, *, timeframe: str = "4h") -> li
     )
 
 
-def snapshot(
-    symbol: str,
-    rows: list,
-    now: pd.Timestamp,
-    timeframe: str = "4h",
-    structure: bool = False,
-    *,
-    breaches: bool = True,
-    short_only: bool = False,
-) -> dict:
+def validated_market_bars(
+    symbol: str, rows: list, now: pd.Timestamp, timeframe: str
+) -> pd.DataFrame:
     # The next open proves the prior bar is complete even near a clock boundary.
     values = [[int(row[0]), *map(float, row[1:6])] for row in rows]
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
@@ -95,6 +88,30 @@ def snapshot(
     current = bars.date.iloc[-1]
     if current != now.floor(interval):
         raise HTTPException(503, "最新 K 线尚未更新。已暂停提醒。稍后自动重试。")
+    return bars
+
+
+def chart_candles(bars: pd.DataFrame) -> list:
+    # Keep the same visible history in the panel and the background Bollinger scan.
+    return [
+        [int(b.date.timestamp()), b.open, b.high, b.low, b.close, b.volume]
+        for b in bars.iloc[WARMUP:].itertuples()
+    ]
+
+
+def snapshot(
+    symbol: str,
+    rows: list,
+    now: pd.Timestamp,
+    timeframe: str = "4h",
+    structure: bool = False,
+    *,
+    breaches: bool = True,
+    short_only: bool = False,
+) -> dict:
+    bars = validated_market_bars(symbol, rows, now, timeframe)
+    interval = pd.Timedelta(seconds=SECONDS[timeframe])
+    current = bars.date.iloc[-1]
     signals, pending = price_action_snapshot(bars, as_of=now, interval=interval)
     shorts = top_short_events(bars, signals, as_of=now, interval=interval)
     base = {
@@ -117,8 +134,6 @@ def snapshot(
             "price": float(candidate.price),
             "deep": bool(candidate.deep),
         }
-    # Do not display warm-up candles as though they had been checked for signals.
-    shown = bars.iloc[WARMUP:]
     return {
         **(
             structure_snapshot(symbol, timeframe, bars, now, breaches=breaches)
@@ -128,10 +143,7 @@ def snapshot(
         **base,
         "research": research_snapshot(symbol, timeframe, bars, shorts, base["as_of"]),
         "preview": preview,
-        "candles": [
-            [int(b.date.timestamp()), b.open, b.high, b.low, b.close, b.volume]
-            for b in shown.itertuples()
-        ],
+        "candles": chart_candles(bars),
         "alerts": [
             {
                 "time": int(s.date.timestamp()),

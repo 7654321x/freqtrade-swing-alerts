@@ -1,0 +1,23 @@
+# Only the runtime, public web assets and notifier entry point enter the build.
+**
+!requirements.txt
+!swing_viewer.py
+!scripts/run_alert_notifier.py
+!freqtrade/**/*.py
+!freqtrade/rpc/bollinger_events.mjs
+!freqtrade/exchange/binance_leverage_tiers.json
+!freqtrade/templates/**/*.j2
+!freqtrade/rpc/api_server/ui/fallback_file.html
+!freqtrade/rpc/api_server/ui/favicon.ico
+!freqtrade/rpc/api_server/ui/swing-alerts/**
+!freqtrade/rpc/api_server/ui/rule-backtest/**
+**/.env*
+**/config*.json
+**/*.key
+**/*.pem
+**/*.sqlite*
+**/__pycache__/
+**/node_modules/
+freqtrade/rpc/api_server/ui/installed/
+user_data/
+.git/

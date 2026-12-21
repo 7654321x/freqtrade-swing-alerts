@@ -1,3 +1,4 @@
+import os
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -13,7 +14,7 @@ from freqtrade.rpc.api_server.swing_alerts import public_klines
 from freqtrade.rpc.swing_annotations import swing_annotations
 from freqtrade.strategy.chan_structure import LOWER, SECONDS
 from freqtrade.strategy.price_action import BAR, WARMUP
-from swing_viewer import app
+from swing_viewer import app, create_app
 from tests.strategy.test_swing4h_paper import BOTTOM, DOWN, FLAT, TOP, candles
 from tests.strategy.test_swing_top_short import BREAK, FOLLOW, RISING, TURN
 from user_data.strategies.Swing4hPaper import Swing4hTopShortPaper
@@ -31,6 +32,44 @@ def sample():
 
 
 class SwingApiTests(TestCase):
+    def test_viewer_defaults_and_restricted_proxy_host(self):
+        with patch.dict(os.environ, {}, clear=True):
+            local = create_app()
+            self.assertEqual(local.state.bind, ("127.0.0.1", 8097))
+            with TestClient(local, base_url="http://localhost") as client:
+                self.assertEqual(client.get("/swing-alerts").status_code, 200)
+                self.assertEqual(
+                    client.get("/", headers={"Host": "somewhere.org"}).status_code, 400
+                )
+            os.environ.update(
+                SWING_VIEWER_HOST="0.0.0.0",
+                SWING_VIEWER_PORT="9097",
+                SWING_VIEWER_ALLOWED_HOSTS=" dashboard.example.org, localhost ",
+            )
+            proxy = create_app()
+            self.assertEqual(proxy.state.bind, ("0.0.0.0", 9097))
+            with TestClient(proxy, base_url="http://dashboard.example.org:9097") as client:
+                self.assertEqual(client.get("/").status_code, 200)
+                self.assertEqual(client.get("/api/v1/balance").status_code, 404)
+                self.assertEqual(client.get("/", headers={"Host": "127.0.0.1"}).status_code, 400)
+
+    def test_invalid_viewer_settings_are_rejected(self):
+        for name, value in (
+            ("PORT", "0"),
+            ("PORT", "65536"),
+            ("PORT", "abc"),
+            ("HOST", ""),
+            ("ALLOWED_HOSTS", ""),
+            ("ALLOWED_HOSTS", "*"),
+            ("ALLOWED_HOSTS", "localhost:8097"),
+        ):
+            with (
+                self.subTest(name=name, value=value),
+                patch.dict(os.environ, {"SWING_VIEWER_" + name: value}, clear=True),
+                self.assertRaises(ValueError),
+            ):
+                create_app()
+
     def setUp(self):
         self.client = TestClient(app, base_url="http://127.0.0.1")
         self.addCleanup(self.client.close)
