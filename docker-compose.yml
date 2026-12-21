@@ -28,10 +28,10 @@ services:
     profiles: ["paper"]
     build: .
     user: "${SWING_UID:-1000}:${SWING_GID:-1000}"
-    command: ["python", "-m", "freqtrade", "trade", "--config", "user_data/config-swing4h-dryrun.json", "--strategy", "Swing4hPaper", "--dry-run"]
+    command: ["sh", "/app/scripts/start_paper_bot.sh"]
     volumes:
       - ./user_data:/app/user_data
-    restart: unless-stopped
+    restart: "on-failure:3"
 
 volumes:
   alert-state:

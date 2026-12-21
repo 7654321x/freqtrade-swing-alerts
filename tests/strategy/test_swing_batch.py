@@ -6,15 +6,17 @@ import json
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
+from freqtrade.strategy.swing_factors import FACTOR_V2, funding_extreme_skip
 from scripts import batch_swing_study as batch
 from scripts.swing_study.history import read_market
-from scripts.swing_study.replay import BASE, Replay
+from scripts.swing_study.replay import BASE, Replay, exit_path
 
 
 def series(first, n, step):
@@ -80,6 +82,126 @@ class BatchStudyTests(TestCase):
         self.assertTrue(a[-1]["under_30"])
         self.assertEqual(batch.choose({"base": {"net": 0}, "trend": {"n": 29, "net": 100}}), "base")
 
+    def test_latest_settled_raw_funding_only_and_missing_reasons(self):
+        t = pd.Timestamp("2025-01-01 08:00", tz="UTC")
+        hour = pd.Timedelta(hours=1)
+        rates = pd.Series([-0.0005, 0.001], index=[t, t + 8 * hour])
+        self.assertEqual(funding_extreme_skip(rates, t), (True, "extreme_negative_funding"))
+        self.assertEqual(funding_extreme_skip(rates, t - hour), (False, "missing_funding"))
+        self.assertEqual(funding_extreme_skip(rates, t + 8 * hour), (False, None))
+        self.assertEqual(
+            funding_extreme_skip(rates, t + 8 * hour, side="long"),
+            (True, "extreme_positive_funding"),
+        )
+        self.assertEqual(funding_extreme_skip(rates, t + 17 * hour), (False, "stale_funding"))
+        self.assertEqual(funding_extreme_skip(None, t), (False, "missing_funding"))
+        rates.iloc[1] = float("nan")
+        self.assertEqual(funding_extreme_skip(rates, t + 8 * hour), (False, "missing_funding"))
+        rates.iloc[1] = -100
+        frame = rates.rename_axis("date").reset_index(name="open").iloc[::-1]
+        self.assertEqual(funding_extreme_skip(frame, t + hour), (True, "extreme_negative_funding"))
+        for column in ("funding_rate", "open"):
+            row = pd.DataFrame({"date": [t], column: [-0.0001]})
+            self.assertEqual(funding_extreme_skip(row, t + 8 * hour), (False, None))
+        with self.assertRaises(ValueError):
+            funding_extreme_skip(rates, t.tz_localize(None))
+
+    def test_funding_filter_precedes_position_allocation_and_ignores_future(self):
+        start = pd.Timestamp(86400, unit="s", tz="UTC")
+        end = start + pd.Timedelta(days=1)
+        rates = pd.Series(
+            [-0.001, 0.0001, -0.002, 0.0],
+            index=pd.to_datetime([86400, 86700, 87000, 87300], unit="s", utc=True),
+        )
+        market = SimpleNamespace(funding_rates=rates)
+        events = pd.DataFrame({"closed_at": [86400, 86700, 87000, 87300]})
+        events["label_at"] = events.closed_at + 1000
+        results = pd.DataFrame({"free_at": [87400, 87300, 87900, 88000]})
+        replay = Replay(events, {BASE: results}, {})
+        options = batch.StudyOptions(FACTOR_V2)
+        run = batch.candidate_run(replay, market, options)
+        kept, blocked = batch.window_trades(run, start, end, "base")
+        self.assertEqual(kept.closed_at.tolist(), [86700, 87300])
+        self.assertEqual(blocked, 1)  # 87000 was already occupied.
+        rates.iloc[2:] = [0.3, -0.5]
+        changed = batch.candidate_run(replay, market, options)
+        pd.testing.assert_frame_equal(run.events.iloc[:2], changed.events.iloc[:2])
+        self.assertNotIn("funding_skip", replay.events)
+        original, blocked = batch.window_trades(replay, start, end, "base")
+        self.assertEqual(original.closed_at.tolist(), [86400])
+        self.assertEqual(blocked, 0)
+
+    def test_atr_path_arms_next_bar_only_and_never_widens_stop(self):
+        opens = np.array([[100, 99], [100, 99], [100, 105], [100, 99], [100, 99]], dtype=float)
+        highs = np.array([[101, 100], [102, 100], [101, 106], [103, 100], [102, 102]])
+        lows = np.array([[98.5, 97], [94, 97], [98, 97], [97, 96], [98, 97]])
+        last = np.full(5, 98.0)
+        atr = np.array([1, 1, 1, 20, np.nan])
+        i, price, reason = exit_path(opens, highs, lows, last, *BASE, atr=atr, atr_exit=(1.5, 1))
+        self.assertEqual(reason.tolist(), ["breakeven", "stop", "breakeven", "stop", "timeout"])
+        self.assertEqual(i.tolist(), [1, 0, 1, 0, 1])
+        np.testing.assert_allclose(
+            price, [100 * (1 - batch.FEE) / (1 + batch.FEE), 101.5, 105, 103, 98]
+        )
+        # A future rally, decline or gap cannot rewrite an earlier fill.
+        highs[:, 1] = 900
+        lows[:, 1] = 1
+        opens[:, 1] = 500
+        _, changed, _ = exit_path(opens, highs, lows, last, *BASE, atr=atr, atr_exit=(1.5, 1))
+        np.testing.assert_allclose(changed[[1, 3]], price[[1, 3]])
+
+    def test_same_window_comparison_and_atr_only_control(self):
+        market = SimpleNamespace(
+            candles=series("1970-01-01", 576, "5min"),
+            funding_rates=pd.Series(
+                [0.0, -0.001, 0.0], index=pd.to_datetime([0, 86400, 87000], unit="s", utc=True)
+            ),
+        )
+        run = fake_replay()
+        run.events = run.events.assign(
+            coin="BTC",
+            timeframe="5m",
+            entry_price=100,
+            pattern="sweep",
+            side="top",
+            entry_atr=1,
+            entry_atr_pct=1,
+            vol_bucket="low",
+        )
+        fixed = run.outcomes[BASE].assign(
+            exit_price=99, reason="timeout", gross=1, funding=0, fees=0.1
+        )
+        run.outcomes = {BASE: fixed, "atr": fixed.assign(net=fixed.net + 1)}
+        with patch.object(batch, "prepare", return_value=run), redirect_stdout(io.StringIO()):
+
+            def run_version(opts):
+                return batch.study({"BTC": market}, ["5m"], 1, 1, opts)
+
+            default = run_version(None)
+            control = run_version(batch.StudyOptions(FACTOR_V2, no_funding_filter=True))
+            v2 = run_version(batch.StudyOptions(FACTOR_V2))
+            dynamic = run_version(
+                batch.StudyOptions(FACTOR_V2, no_funding_filter=True, atr_exit=True)
+            )
+        self.assertEqual(default["factor_version"], "swing-factors-v1")
+        self.assertEqual(default["results"], control["results"])
+        self.assertEqual(default["oos_trades"], control["oos_trades"])
+        self.assertEqual(v2["comparison"]["5m"]["filter_blocked"], 1)
+        self.assertEqual(v2["comparison"]["5m"]["net_delta"], -11)
+        self.assertFalse(v2["oos_trades"])
+        self.assertEqual(dynamic["comparison"]["5m"]["net_delta"], 1)
+        self.assertEqual(dynamic["comparison"]["5m"]["filter_blocked"], 0)
+        self.assertEqual(len(dynamic["oos_trades"]), 1)
+        self.assertEqual(dynamic["oos_trades"][0]["net"], 12)
+        for params in (
+            dict(atr_exit=True),
+            dict(atr_stop_mult=0),
+            dict(short_threshold=float("nan")),
+            dict(factor_version=FACTOR_V2, atr_exit=True, atr_breakeven_r=float("inf")),
+        ):
+            with self.assertRaises(ValueError):
+                batch.StudyOptions(**params)
+
     def test_ten_contract_export_and_empty_samples(self):
         self.assertGreaterEqual(len(set(batch.COINS)), 10)
         bars = series("2025-01-01", 288 * 3, "5min")
@@ -132,6 +254,7 @@ class BatchStudyTests(TestCase):
             market = read_market("demo", "BTC", complete_days=True)
         self.assertEqual(len(market.candles), 288)
         np.testing.assert_allclose(market.funding.to_numpy(), [0.01] * 3)
+        np.testing.assert_allclose(market.funding_rates.to_numpy(), [0.0001] * 3)
         with (
             patch(
                 "scripts.swing_study.history.pd.read_feather",

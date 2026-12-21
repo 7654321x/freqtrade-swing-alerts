@@ -47,6 +47,42 @@ class AlertTests(TestCase):
             ]
             self.assertEqual(alerts.dispatch_events(changes, store, {"webhook": sender}), (5, 0))
 
+    def test_wal_send_is_unlocked_and_only_success_creates_a_receipt(self):
+        with (
+            closing(alerts.AlertDedupStore(self.path)) as store,
+            closing(alerts.AlertDedupStore(self.path)) as other,
+        ):
+            self.assertEqual(store.conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            other.conn.execute("PRAGMA busy_timeout=100")
+
+            def send(event):
+                self.assertFalse(store.conn.in_transaction)
+                self.assertEqual(
+                    other.conn.execute("SELECT COUNT(*) FROM delivered").fetchone()[0], 0
+                )
+                self.assertFalse(other.deliver(event, "webhook", self.fail))
+                self.assertTrue(other.deliver(event, "telegram", Mock()))
+
+            self.assertTrue(store.deliver(EVENT, "webhook", send))
+            self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM delivered").fetchone()[0], 2)
+            self.assertFalse(other.deliver(EVENT, "webhook", self.fail))
+            self.assertFalse(store.conn.in_transaction)
+
+    def test_abandoned_claim_expires_and_failed_sender_leaves_no_receipt(self):
+        with closing(alerts.AlertDedupStore(self.path)) as store:
+            with store.conn:
+                store.conn.execute(
+                    "INSERT INTO sending VALUES (?,?,?,?,?,?)",
+                    (EVENT.symbol, EVENT.timeframe, EVENT.event_type, EVENT.bar_time, "webhook", 1),
+                )
+            with self.assertRaises(RuntimeError):
+                store.deliver(EVENT, "webhook", Mock(side_effect=RuntimeError()))
+            for table in ("sending", "delivered"):
+                self.assertEqual(
+                    store.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0
+                )
+            self.assertTrue(store.deliver(EVENT, "webhook", Mock()))
+
     def test_retry_only_unacknowledged_channel_and_hide_error_text(self):
         first, second = Mock(), Mock(side_effect=[RuntimeError("sensitive-url"), None])
         channels = {"webhook": first, "telegram": second}

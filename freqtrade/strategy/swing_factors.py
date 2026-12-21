@@ -29,6 +29,66 @@ FEATURES = (
 )
 
 
+FACTOR_V2 = "swing-factors-v2"
+FACTOR_VERSIONS = {FACTOR_VERSION: FEATURES, FACTOR_V2: (*FEATURES, "funding_rate")}
+
+
+def funding_snapshot(
+    funding_series, as_of, short_threshold=-0.0005, long_threshold=0.001, *, side="short"
+):
+    """Join only the most recent settlement at or before each timezone-aware decision."""
+    if side not in {"short", "long"}:
+        raise ValueError("Expected short or long")
+    if not (
+        np.isfinite(short_threshold)
+        and np.isfinite(long_threshold)
+        and short_threshold < 0 < long_threshold
+    ):
+        raise ValueError("Expected finite negative short and positive long thresholds")
+    decisions = pd.DatetimeIndex(as_of)
+    if decisions.tz is None or decisions.hasnans:
+        raise ValueError("Funding decisions require timezone-aware timestamps")
+    rates = funding_series
+    if isinstance(rates, pd.DataFrame):
+        column = "funding_rate" if "funding_rate" in rates else "open"
+        rates = rates.set_index("date")[column] if "date" in rates and column in rates else None
+    values = np.full(len(decisions), np.nan)
+    stale = np.zeros(len(decisions), dtype=bool)
+    if rates is not None and not rates.empty:
+        if (
+            not isinstance(rates.index, pd.DatetimeIndex)
+            or rates.index.tz is None
+            or rates.index.hasnans
+        ):
+            raise ValueError("Funding settlements require timezone-aware timestamps")
+        if not rates.index.is_monotonic_increasing:
+            rates = rates.sort_index(kind="stable")
+        # Only fetch the values of the selected past rows. Never backfill from the next row.
+        loc = rates.index.searchsorted(decisions, side="right") - 1
+        seen = loc >= 0
+        latest = rates.iloc[loc[seen]]
+        values[seen] = pd.to_numeric(latest, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        stale[seen] = decisions[seen] - latest.index > pd.Timedelta(hours=8)
+    missing = ~np.isfinite(values)
+    values[stale | missing] = np.nan
+    blocked = values <= short_threshold if side == "short" else values >= long_threshold
+    extreme = "extreme_negative_funding" if side == "short" else "extreme_positive_funding"
+    reason = np.select(
+        [missing, stale, blocked], ["missing_funding", "stale_funding", extreme], default=""
+    )
+    return pd.DataFrame({"funding_rate": values, "funding_skip": blocked, "funding_reason": reason})
+
+
+def funding_extreme_skip(
+    funding_series, as_of, short_threshold=-0.0005, long_threshold=0.001, *, side="short"
+):
+    """Missing or stale settlements are flagged, never treated as a zero rate."""
+    row = funding_snapshot(
+        funding_series, [as_of], short_threshold, long_threshold, side=side
+    ).iloc[0]
+    return bool(row.funding_skip), row.funding_reason or None
+
+
 def short_factors(bars, events, seconds):
     """Index by trigger open time. Score only complete windows ending at the trigger close."""
     empty = pd.DataFrame(columns=[*FEATURES, "regime"]).rename_axis("time")

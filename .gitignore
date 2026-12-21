@@ -172,6 +172,7 @@ docker-compose-*.yml
 !/docs/4h-top-short-study.md
 !/docs/swing-bands.md
 !/docs/swing-study.md
+!/docs/experiment-log.md
 
 !/scripts/
 /scripts/*
@@ -182,6 +183,7 @@ docker-compose-*.yml
 !/scripts/download_swing_data.py
 !/scripts/run_alert_notifier.py
 !/scripts/batch_swing_study.py
+!/scripts/analyze_swing_attribution.py
 !/scripts/start_viewer.sh
 !/scripts/start_paper_bot.sh
 

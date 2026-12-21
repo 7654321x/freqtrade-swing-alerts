@@ -12,7 +12,7 @@ from pandas import DataFrame
 from freqtrade.enums import RunMode
 from freqtrade.exceptions import OperationalException
 from freqtrade.persistence import Trade
-from freqtrade.strategy import IStrategy
+from freqtrade.strategy import IStrategy, stoploss_from_absolute
 from freqtrade.strategy.price_action import BAR, WARMUP, price_action_4h, validated_bars
 from freqtrade.strategy.swing_entries import (
     FOLLOW_BARS,
@@ -20,6 +20,7 @@ from freqtrade.strategy.swing_entries import (
     mark_swings,
     short_skip_reasons,
 )
+from freqtrade.strategy.swing_risk import atr_stop_prices
 from freqtrade.util import dt_now
 
 
@@ -61,12 +62,106 @@ class Swing4hPaper(IStrategy):
             raise OperationalException("Swing4hPaper refuses live trading. Use --dry-run.")
         if self.timeframe != "4h" or self.config.get("timeframe", "4h") != "4h":
             raise OperationalException("Swing4hPaper requires 4h candles.")
-        if not isinstance(self.config.get("swing_atr_sizing", False), bool):
-            raise OperationalException("swing_atr_sizing must be a boolean.")
+        for key in ("swing_atr_sizing", "swing_atr_exit"):
+            if not isinstance(self.config.get(key, False), bool):
+                raise OperationalException(f"{key} must be a boolean.")
+        settings = {"swing_atr_stop_mult": 1.5, "swing_atr_breakeven_r": 1.0}
         if self.config.get("swing_atr_sizing"):
-            risk = self.config.get("swing_atr_risk_usdt", 4.5)
-            if type(risk) not in (int, float) or not isfinite(risk) or risk <= 0:
-                raise OperationalException("swing_atr_risk_usdt must be a positive number.")
+            settings["swing_atr_risk_usdt"] = 4.5
+        for key, default in settings.items():
+            value = self.config.get(key, default)
+            if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                raise OperationalException(f"{key} must be a positive finite number.")
+        if "swing_max_same_side_trades" in self.config:
+            limit = self.config["swing_max_same_side_trades"]
+            if type(limit) is not int or limit < 1:
+                raise OperationalException("swing_max_same_side_trades must be a positive integer.")
+        self.use_custom_stoploss = self.config.get("swing_atr_exit") is True
+        self.config["use_custom_stoploss"] = self.use_custom_stoploss
+
+    def confirm_trade_entry(
+        self,
+        pair: str,
+        order_type: str,
+        amount: float,
+        rate: float,
+        time_in_force: str,
+        current_time: datetime,
+        entry_tag: str | None,
+        side: str,
+        **kwargs,
+    ) -> bool:
+        limit = self.config.get("swing_max_same_side_trades")
+        if limit is None:
+            return True  # Existing configurations keep their original global limit.
+        if side not in {"long", "short"}:
+            return False
+        try:
+            active = Trade.get_trades_proxy(is_open=True)
+            count = sum(t.is_short == (side == "short") for t in active)
+        except Exception as exc:
+            # Freqtrade's wrapper permits entry on an uncaught callback error.
+            logger.warning("Entry skipped %s (position lookup: %s)", pair, type(exc).__name__)
+            return False
+        if count >= limit:
+            logger.info("Entry skipped %s (%s limit %d)", pair, side, limit)
+            return False
+        return True
+
+    def custom_stoploss(
+        self,
+        pair: str,
+        trade: Trade,
+        current_time: datetime,
+        current_rate: float,
+        current_profit: float,
+        after_fill: bool = False,
+        **kwargs,
+    ) -> float | None:
+        """Lock entry volatility on the fill callback. Never use a later bar on recovery."""
+        if not self.use_custom_stoploss:
+            return None
+        try:
+            atr = trade.get_custom_data("swing_entry_atr")
+            if atr is None:
+                frame, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+                atr = closed_atr(frame, trade.open_date_utc)
+                trade.set_custom_data("swing_entry_atr", atr)
+            leverage = trade.leverage
+            if not all(
+                isfinite(x) and x > 0 for x in (trade.open_rate, current_rate, atr, leverage)
+            ):
+                raise ValueError("Invalid ATR stop inputs")
+            if not all(isfinite(x) and 0 <= x < 1 for x in (trade.fee_open, trade.fee_close)):
+                raise ValueError("Invalid fees")
+            initial, trigger, neutral = atr_stop_prices(
+                trade.open_rate,
+                atr,
+                is_short=trade.is_short,
+                stop_mult=self.config.get("swing_atr_stop_mult", 1.5),
+                breakeven_r=self.config.get("swing_atr_breakeven_r", 1.0),
+                fee_open=trade.fee_open,
+                fee_close=trade.fee_close,
+                stop_cap=abs(self.stoploss) / leverage,
+            )
+            armed = trade.get_custom_data("swing_breakeven") is True
+            if not armed and (
+                current_rate <= trigger if trade.is_short else current_rate >= trigger
+            ):
+                trade.set_custom_data("swing_breakeven", True)
+                armed = True
+            target = neutral if armed else initial
+            return (
+                stoploss_from_absolute(float(target), current_rate, trade.is_short, leverage)
+                or None
+            )
+        except Exception as exc:
+            logger.warning("Keeping existing stop %s (%s)", pair, type(exc).__name__)
+            return None
+
+    def _skip_stake(self, pair: str, reason: str) -> float:
+        logger.warning("ATR sizing skipped %s (%s)", pair, reason)
+        return 0.0
 
     def custom_stake_amount(
         self,
@@ -89,19 +184,25 @@ class Swing4hPaper(IStrategy):
                 isfinite(x) and x > 0
                 for x in (risk, current_rate, proposed_stake, max_stake, leverage)
             ):
-                return 0.0
+                return self._skip_stake(pair, "invalid_stake_inputs")
             frame, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
-            atr = closed_atr(frame, current_time)
+            try:
+                atr = closed_atr(frame, current_time)
+            except (KeyError, ValueError, AttributeError):
+                return self._skip_stake(pair, "missing_closed_atr")
             # Both stop loss and a two-ATR excursion are expressed per unit of margin.
             exposure = max(abs(self.stoploss), 2 * atr * leverage / current_rate)
             stake = min(proposed_stake, max_stake, risk / exposure)
-            if min_stake is not None and (not isfinite(min_stake) or stake < min_stake):
-                return 0.0
+            if min_stake is not None and not isfinite(min_stake):
+                return self._skip_stake(pair, "invalid_min_stake")
+            if min_stake is not None and stake < min_stake:
+                return self._skip_stake(pair, "below_min_stake")
+            if not isfinite(stake) or stake <= 0:
+                return self._skip_stake(pair, "invalid_computed_stake")
             return stake
         except Exception as exc:
             # Freqtrade otherwise falls back to the full proposed stake on a callback exception.
-            logger.warning("ATR sizing skipped %s (%s)", pair, type(exc).__name__)
-            return 0.0
+            return self._skip_stake(pair, type(exc).__name__)
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         now = pd.Timestamp(dt_now())

@@ -3,6 +3,7 @@
 !requirements.txt
 !swing_viewer.py
 !scripts/run_alert_notifier.py
+!scripts/start_paper_bot.sh
 !freqtrade/**/*.py
 !freqtrade/rpc/bollinger_events.mjs
 !freqtrade/exchange/binance_leverage_tiers.json

@@ -55,7 +55,7 @@ Windows 可用 `启动4H模拟机器人.cmd` 代替最后的交易命令，不�
 | `ALERT_WEBHOOK_FORMAT` | 可选 `auto`、`feishu`、`dingtalk`、`json`。 |
 | `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` | [Telegram](https://core.telegram.org/bots/api#sendmessage) 需同时设置两项，可与 Webhook 并用。 |
 
-后台通过 Node 直接调用图表的 `bollingerStudy`。启动时只检查当前未收盘预警和最近 180 秒内的最新收盘确认，不补发历史。通知中的时间为 UTC，K 线起点不代表首次触发时刻。每次请求超时 8 秒，失败再试 3 次。默认在 `user_data/swing_alerts_state.sqlite` 按合约、周期、信号类型及方向、K 线起点分别保存各渠道的成功回执。失败的渠道在有效期内可再次尝试，超时或远端收到后本地提交前崩溃仍可能重复。连续停机可能漏报。预警与交易完全分开。
+后台通过 Node 直接调用图表的 `bollingerStudy`。启动时只检查当前未收盘预警和最近 180 秒内的最新收盘确认，不补发历史。通知中的时间为 UTC，K 线起点不代表首次触发时刻。每次请求超时 8 秒，失败再试 3 次。默认在 `user_data/swing_alerts_state.sqlite` 按合约、周期、信号类型及方向、K 线起点分别保存各渠道的成功回执。数据库使用 [SQLite WAL](https://www.sqlite.org/wal.html)。同一条提醒在同一渠道先占位 90 秒，发送期间释放写锁，成功才记回执。失败释放占位，进程崩溃后占位会过期。失败的渠道在信号有效期内可重试。网络超时、发送超过占位期限或远端收到后本地写回执前崩溃仍可能重复。连续停机可能漏报。预警与交易完全分开。
 
 ### Linux、macOS 与容器
 
@@ -66,7 +66,7 @@ Windows 可用 `启动4H模拟机器人.cmd` 代替最后的交易命令，不�
 在已具备 Docker Compose 的机器上，`docker compose up -d --build` 默认只开本机只读看板，宿主机端口可用 `SWING_VIEWER_PORT` 覆盖。两个可选服务采用 [Compose profiles](https://docs.docker.com/compose/how-tos/profiles/)，按需单独启用。
 
 - `docker compose --profile alerts up -d --build` 会按环境变量发送真实提醒，回执存在独立的 `alert-state` 卷。不要和本机通知进程同时运行，两个数据库不会互相去重。
-- `docker compose --profile paper up -d --build` 会运行模拟盘。先在宿主机准备本地配置，停止同一配置的其他实例。仅模拟盘挂载 `./user_data`，Linux 下可设置 `SWING_UID`、`SWING_GID` 对应文件所有者，默认均为 1000。未映射机器人 API 端口。
+- `docker compose --profile paper up -d --build` 会运行模拟盘。先在宿主机准备本地配置，停止同一配置的其他实例。仅模拟盘挂载 `./user_data`，Linux 下可设置 `SWING_UID`、`SWING_GID` 对应文件所有者，默认均为 1000。未映射机器人 API 端口。缺少 `config-swing4h-dryrun.json` 时容器会提示先运行 `python scripts/init_swing_paper.py` 并以非零状态退出，失败最多重启三次。
 - `docker compose --profile alerts --profile paper down` 停止这组服务并保留回执卷。构建上下文排除了本机配置、私有数据和已安装的 FreqUI。
 
 ### 五周期滚动回测
@@ -84,9 +84,20 @@ python scripts/batch_swing_study.py --train-days 180 --test-days 30
 - 每笔独立名义仓位 150 USDT，止损 3%，目标 6%，计入单边 0.05% 手续费、0.02% 滑点及历史资金费。跨币统计没有模拟共用资金上限，不能当作 1000 USDT 账户收益。这里评估的是顶空信号，未加入多单或 ATR 仓位。
 - `user_data/study_reports/` 中的 UTC 时间戳 JSON 和 CSV 记录因子版本、参数和各轮结果。筛选 `sample=oos`、`coin=ALL` 对比 `base` 和 `selected`。净收益和已实现回撤单位为 USDT，`under_30=true` 表示样本不足 30 笔。相关币种的信号可能同时出现，样本数不代表独立观察次数。
 
-### 4H 模拟盘的可选 ATR 仓位
+#### 亏损归因与 v2 对照
+
+按[实验日志模板](docs/experiment-log.md)先固定未参与研究的时间段，再用 `--until YYYY-MM-DD` 排除该 UTC 日期及以后的行情。默认 `swing-factors-v1` 保留原有规则。选用 `--factor-version swing-factors-v2` 时，脚本会在相同窗口另跑 v1。`comparison` 按周期汇总，`results` 逐行给出基准规则、基准净收益、过滤笔数和净收益差。正差额代表本轮优于 v1。
+
+- v2 默认用[已结算资金费率](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Get-Funding-Rate-History)做研究。费率不高于 −0.05% 时跳过顶空。`--no-funding-filter --atr-exit` 单独测试动态止损。关闭过滤仍计入实际历史资金费。该过滤器仅用于批量研究。
+- 将实验 JSON 传给 `python scripts/analyze_swing_attribution.py --input 报告.json --timeframe 4h`。它只统计每轮选定规则实际入场的样本外交易，输出 Markdown 和 JSON。旧版汇总缺少逐笔明细，需要重跑。各周期的资金独立，建议逐周期查看。
+
+### 4H 模拟盘的仓位和出场
 
 `swing_atr_sizing` 默认关闭。开启时，在本机模拟配置中设为 JSON 布尔值 `true`，`swing_atr_risk_usdt` 设为正数，模板为 4.5。只取连续 15 根已收盘 4H 线，用前一收盘价计算后 14 根真实波幅的均值。仓位上限为风险预算除以 `max(止损绝对值, 2 × ATR × 杠杆 / 入场价)`，再取原建议仓位和可用上限中较小者。低于交易所最小值、数据断档或过期时跳过该次入场。此开关不移动止损，跳空和费用可能使实际损失超过预算。
+
+`swing_atr_exit` 是独立的出场开关，默认关闭。开启后按入场时已收盘的 4H 行情锁定 ATR，初始距离取 `1.5 × ATR` 和原止损距离中较小者。浮盈覆盖 `1R` 和双边手续费后，保护价移到含手续费的保本位，后续回撤不会放宽止损。滑点、资金费和跳空仍可能带来亏损。缺失入场行情时保留原保护。`swing_atr_stop_mult` 和 `swing_atr_breakeven_r` 必须为正有限数。详见 [Freqtrade 止损回调](https://www.freqtrade.io/en/stable/strategy-callbacks/)。
+
+新模拟模板将 `swing_max_same_side_trades` 设为 2，与默认总仓位上限一致。设为 1 后，已有空仓时只允许新开多仓，反之亦然，仍受总仓位上限约束。仓位查询失败时跳过入场。旧配置省略该字段时继续使用原总仓位限制。初始化不会改写现有配置。
 
 ### 源码范围与复核
 

@@ -10,6 +10,7 @@ from freqtrade.strategy.chan_structure import SECONDS
 from freqtrade.strategy.price_action import price_action_snapshot
 from freqtrade.strategy.swing_entries import top_short_events
 from freqtrade.strategy.swing_factors import short_factors
+from freqtrade.strategy.swing_risk import atr_stop_prices
 from scripts.check_swing_alerts import HORIZON
 from scripts.check_swing_top_short import FEE, SLIPPAGE
 from scripts.swing_study.history import STEP, resample
@@ -29,20 +30,42 @@ class Replay:
     counts: dict
 
 
-def exit_path(opens, highs, lows, last_close, stop, reward):
+def exit_path(opens, highs, lows, last_close, stop, reward, *, atr=None, atr_exit=None):
     """Resolve a 5m gap first. For ambiguous hits inside the same bar the stop wins."""
     entry = opens[:, 0]
-    ceiling = entry * (1 + stop)
+    ceiling = np.broadcast_to((entry * (1 + stop))[:, None], opens.shape)
     floor = entry * (1 - stop * reward)
-    up, down = highs >= ceiling[:, None], lows <= floor[:, None]
+    if atr_exit is not None:
+        mult, breakeven_r = atr_exit
+        initial, trigger, neutral = atr_stop_prices(
+            entry,
+            atr,
+            is_short=True,
+            stop_mult=mult,
+            breakeven_r=breakeven_r,
+            fee_open=FEE,
+            fee_close=FEE,
+            stop_cap=stop,
+        )
+        # A new stop can first be hit on the NEXT 5m candle, never before activation.
+        valid = np.isfinite(atr) & (atr > 0)
+        armed = np.zeros_like(opens, dtype=bool)
+        armed[:, 1:] = np.logical_or.accumulate(lows[:, :-1] <= trigger[:, None], axis=1)
+        active = np.where(armed, neutral[:, None], initial[:, None])
+        ceiling = np.where(valid[:, None], active, ceiling)
+    up, down = highs >= ceiling, lows <= floor[:, None]
     touched = up | down
     hit = touched.any(axis=1)
     i = np.where(hit, touched.argmax(axis=1), opens.shape[1] - 1)
     row = np.arange(len(entry))
     opening = opens[row, i]
     stopped = hit & up[row, i] & (opening > floor)
-    price = np.where(stopped, np.maximum(opening, ceiling), np.where(hit, floor, last_close))
+    price = np.where(
+        stopped, np.maximum(opening, ceiling[row, i]), np.where(hit, floor, last_close)
+    )
     reason = np.select([stopped, hit], ["stop", "target"], default="timeout")
+    if atr_exit is not None:
+        reason = np.where(stopped & valid & armed[row, i], "breakeven", reason)
     return i, price, reason
 
 
@@ -67,7 +90,27 @@ def settle(market, start, stop_at, entry, exit_price):
     )
 
 
-def prepare(market, coin, tf, fold, start=None, exits=None):
+def entry_volatility(bars, seconds):
+    """At the signal close, compare ATR% to the preceding 60 completed observations."""
+    prior = bars.close.shift(1)
+    true_range = np.maximum(bars.high, prior) - np.minimum(bars.low, prior)
+    valid = bars.date.diff().eq(pd.Timedelta(seconds=seconds)) & bars.volume.gt(0)
+    atr = true_range.where(valid & bars.volume.shift().gt(0)).rolling(14).mean()
+    pct = atr / bars.close * 100
+    reference = pct.shift().rolling(60)
+    low, high = reference.quantile(1 / 3), reference.quantile(2 / 3)
+    bucket = np.select(
+        [pct.isna() | low.isna() | high.isna(), pct < low, pct > high],
+        ["unknown", "low", "high"],
+        default="medium",
+    )
+    return pd.DataFrame(
+        {"entry_atr": atr.to_numpy(), "entry_atr_pct": pct.to_numpy(), "vol_bucket": bucket},
+        index=pd.DatetimeIndex(bars.date).as_unit("s").asi8,
+    )
+
+
+def prepare(market, coin, tf, fold, start=None, exits=None, *, atr_exit=None):
     seconds = SECONDS[tf]
     interval = pd.Timedelta(seconds=seconds)
     src = market.candles
@@ -85,6 +128,7 @@ def prepare(market, coin, tf, fold, start=None, exits=None):
         return Replay(pd.DataFrame(), {}, counts)
     features = short_factors(bars, events, seconds)
     frame = pd.DataFrame(events).join(features, on="time")
+    frame = frame.join(entry_volatility(bars, seconds), on="time")
     dates = pd.DatetimeIndex(src.date).as_unit("s").asi8
     n = HORIZON * seconds // STEP_SECONDS
     entry_at = dates.searchsorted(frame.closed_at.to_numpy())
@@ -111,15 +155,28 @@ def prepare(market, coin, tf, fold, start=None, exits=None):
     counts["eligible"] = len(frame)
     counts["factor_ready"] = int(frame.regime.ne("unknown").sum())
     outcomes = {}
-    for stop, reward in exits if exits is not None else product(STOPS, REWARDS):
-        i, price, reason = exit_path(opens, highs, lows, last, stop, reward)
+    paths = list(exits if exits is not None else product(STOPS, REWARDS))
+    if atr_exit is not None:
+        paths.append("atr")
+    for key in paths:
+        stop, reward = BASE if key == "atr" else key
+        i, price, reason = exit_path(
+            opens,
+            highs,
+            lows,
+            last,
+            stop,
+            reward,
+            atr=frame.entry_atr.to_numpy(),
+            atr_exit=atr_exit if key == "atr" else None,
+        )
         # Protective orders are timestamped to the 5m bar open, a timed exit to the last close.
         exit_time = np.where(reason == "timeout", frame.label_at, dates[index[:, 0] + i])
         result = settle(market, frame.closed_at.to_numpy(), exit_time, first, price)
         result["reason"] = reason
         result["net"] = result.gross + result.funding - result.fees - result.slippage
         result["free_at"] = dates[index[:, 0] + i] + STEP_SECONDS
-        outcomes[stop, reward] = result
+        outcomes[key] = result
     return Replay(frame.assign(coin=coin, timeframe=tf, fold=fold), outcomes, counts)
 
 
@@ -154,6 +211,7 @@ def performance(records):
             "net": 0.0,
             "win_pct": None,
             "payoff": None,
+            "profit_factor": None,
             "drawdown": 0.0,
             "net_double_slip": 0.0,
             "expectancy": None,
@@ -166,6 +224,7 @@ def performance(records):
         "net": float(net.sum()),
         "win_pct": float(net.gt(0).mean() * 100),
         "payoff": float(-wins.mean() / losses.mean()) if len(wins) and len(losses) else None,
+        "profit_factor": float(wins.sum() / -losses.sum()) if len(losses) else None,
         "drawdown": float((np.maximum.accumulate(np.r_[0.0, pnl])[1:] - pnl).max()),
         "net_double_slip": float((net - records.slippage).sum()),
         "expectancy": float(net.mean()),

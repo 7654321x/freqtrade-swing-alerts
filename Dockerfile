@@ -10,7 +10,7 @@ COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY freqtrade/ ./freqtrade/
 COPY swing_viewer.py ./
-COPY scripts/run_alert_notifier.py ./scripts/
+COPY scripts/run_alert_notifier.py scripts/start_paper_bot.sh ./scripts/
 USER swing
 RUN python -c "import swing_viewer, freqtrade.rpc.alert_notifier" \
     && node --input-type=module -e "import './freqtrade/rpc/api_server/ui/swing-alerts/signals.js'"

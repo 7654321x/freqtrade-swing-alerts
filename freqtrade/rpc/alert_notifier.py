@@ -107,6 +107,16 @@ class AlertDedupStore:
     def __init__(self, db_path: Path):
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(db_path, timeout=60)
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        # A short-lived claim keeps concurrent processes from sending the same key.
+        # It is never a receipt and cannot suppress a retry after a worker crash forever.
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS sending (
+                symbol TEXT, timeframe TEXT, event_type TEXT, bar_time TEXT,
+                channel TEXT, expires REAL NOT NULL,
+                PRIMARY KEY (symbol, timeframe, event_type, bar_time, channel)
+            )
+        """)
         self.conn.execute("""
             CREATE TABLE IF NOT EXISTS delivered (
                 symbol TEXT NOT NULL, timeframe TEXT NOT NULL, event_type TEXT NOT NULL,
@@ -120,14 +130,38 @@ class AlertDedupStore:
 
     def deliver(self, event: AlertEvent, channel: str, send: Sender) -> bool:
         key = (event.symbol, event.timeframe, event.event_type, event.bar_time, channel)
-        # Serialise competing local workers. Exceptions roll back the uncommitted receipt.
+        if self.conn.execute(
+            "SELECT 1 FROM delivered WHERE "
+            "(symbol,timeframe,event_type,bar_time,channel)=(?,?,?,?,?)",
+            key,
+        ).fetchone():
+            return False
+        # Recheck after taking the write lock. Reserve only this channel/key, not the DB.
+        now = time.time()
+        expires = now + 90  # Four 8-second requests plus backoff and scheduling margin.
         with self.conn:
-            cursor = self.conn.execute(
-                "INSERT OR IGNORE INTO delivered VALUES (?,?,?,?,?,?)", (*key, time.time())
+            self.conn.execute("DELETE FROM sending WHERE expires <= ?", (now,))
+            claim = self.conn.execute(
+                """INSERT OR IGNORE INTO sending SELECT ?,?,?,?,?,? WHERE NOT EXISTS (
+                   SELECT 1 FROM delivered WHERE (symbol,timeframe,event_type,bar_time,channel)
+                   = (?,?,?,?,?))""",
+                (*key, expires, *key),
             )
-            if not cursor.rowcount:
-                return False
+        if not claim.rowcount:
+            return False
+        try:
             send(event)
+            with self.conn:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO delivered VALUES (?,?,?,?,?,?)", (*key, time.time())
+                )
+        finally:
+            with self.conn:
+                self.conn.execute(
+                    """DELETE FROM sending WHERE (symbol,timeframe,event_type,bar_time,channel,
+                       expires)=(?,?,?,?,?,?)""",
+                    (*key, expires),
+                )
         return True
 
 

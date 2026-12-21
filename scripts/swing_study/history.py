@@ -23,15 +23,21 @@ OHLCV = ("open", "high", "low", "close", "volume")
 class Market:
     candles: pd.DataFrame
     funding: pd.Series  # signed credit per unit of a short at each settlement
+    funding_rates: pd.Series | None = None  # raw rates, before multiplying by mark price
 
 
-def read_market(folder, coin, *, complete_days=False):
+def read_market(folder, coin, *, complete_days=False, until=None):
     root = ROOT / folder / "futures"
     prefix = f"{coin}_USDT_USDT-"
     bars, rates, marks = (
         pd.read_feather(root / (prefix + name + ".feather"))
         for name in ("5m-futures", "1h-funding_rate", "1h-mark")
     )
+    if until is not None:
+        # Keep the excluded period out of validation, feature engineering and fitting.
+        bars, rates, marks = (
+            x.loc[x.date < until].reset_index(drop=True) for x in (bars, rates, marks)
+        )
     if complete_days and not bars.empty:
         # The exchange can return part of today even with a UTC stop date.
         start = bars.date.iloc[0].ceil("D")
@@ -80,7 +86,7 @@ def validate_market(bars, rates, marks, coin):
     prices = marks.set_index("date").open.reindex(settles.index)
     if not np.isfinite(settles).all() or not np.isfinite(prices).all() or (prices <= 0).any():
         raise ValueError(f"{coin}: missing funding or settlement mark")
-    return Market(bars.reset_index(drop=True), settles * prices)
+    return Market(bars.reset_index(drop=True), settles * prices, settles)
 
 
 def resample(bars, tf):
@@ -156,4 +162,12 @@ def samples(coin, end=None):
     if end is not None:
         extra = public_extension(coin, end)
         combined = pd.concat([recent.candles, extra.candles], ignore_index=True)
-        yield "forward", Market(combined, pd.concat([recent.funding, extra.funding])), START
+        yield (
+            "forward",
+            Market(
+                combined,
+                pd.concat([recent.funding, extra.funding]),
+                pd.concat([recent.funding_rates, extra.funding_rates]),
+            ),
+            START,
+        )

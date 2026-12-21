@@ -109,6 +109,122 @@ class SwingPaperTests(TestCase):
         self.assertEqual(self.stake(bars, now, current_rate=0), 0)
         self.assertEqual(self.stake(bars, now, max_stake=float("nan")), 0)
 
+    def test_sizing_logs_only_controlled_skip_reasons(self):
+        self.strategy.config["swing_atr_sizing"] = True
+        bars = candles(FLAT)
+        now = bars.date.iloc[-1]
+        with self.assertLogs(level="WARNING") as logs:
+            self.assertEqual(self.stake(bars, now, min_stake=50), 0)
+            self.assertEqual(self.stake(bars.head(2), now), 0)
+            self.assertEqual(self.stake(bars, now, current_rate=0), 0)
+            with patch(
+                "user_data.strategies.Swing4hPaper.closed_atr",
+                side_effect=RuntimeError("private-info"),
+            ):
+                self.assertEqual(self.stake(bars, now), 0)
+        for reason in (
+            "below_min_stake",
+            "missing_closed_atr",
+            "invalid_stake_inputs",
+            "RuntimeError",
+        ):
+            self.assertIn(reason, str(logs.output))
+        self.assertNotIn("private-info", str(logs.output))
+
+    def test_exit_config_defaults_and_type_checks(self):
+        self.assertFalse(self.strategy.use_custom_stoploss)
+        self.assertEqual(self.strategy.stoploss, -0.03)
+        self.assertIsNone(self.strategy.custom_stoploss("BTC", None, None, 100, 0))
+        for key, values in {
+            "swing_atr_exit": ("true", 1, None),
+            "swing_atr_stop_mult": (False, 0, "1.5", float("nan"), float("inf")),
+            "swing_atr_breakeven_r": (True, -1, float("inf"), None),
+            "swing_max_same_side_trades": (False, 0, -1, 2.0, "2", None),
+        }.items():
+            for value in values:
+                with self.subTest(key=key, value=value), self.assertRaises(OperationalException):
+                    Swing4hPaper({"dry_run": True, key: value}).bot_start()
+
+    def test_same_side_limit_counts_open_trades_only_and_fails_closed(self):
+        def enter(side):
+            return self.strategy.confirm_trade_entry(
+                "BTC", "market", 1, 100, "GTC", None, None, side
+            )
+
+        positions = [SimpleNamespace(is_short=x) for x in (True, True, False)]
+        with patch(
+            "user_data.strategies.Swing4hPaper.Trade.get_trades_proxy", return_value=positions
+        ) as get:
+            self.assertTrue(enter("short"))
+            get.assert_not_called()
+            self.strategy.config["swing_max_same_side_trades"] = 2
+            self.strategy.bot_start()
+            self.assertFalse(enter("short"))
+            get.assert_called_once_with(is_open=True)
+            self.assertTrue(enter("long"))
+            positions.append(SimpleNamespace(is_short=False))
+            self.assertFalse(enter("long"))
+            get.side_effect = RuntimeError("private-info")
+            with self.assertLogs(level="WARNING") as logs:
+                self.assertFalse(enter("short"))
+            self.assertNotIn("private-info", str(logs.output))
+
+    def paper_stop(self, bars, short, *, leverage=1):
+        self.strategy.config["swing_atr_exit"] = True
+        self.strategy.bot_start()
+        self.assertTrue(self.strategy.use_custom_stoploss)
+        self.strategy.dp = Mock()
+        self.strategy.dp.get_analyzed_dataframe.return_value = (bars, None)
+        state = {}
+        opened = bars.date.iloc[-3]
+        trade = SimpleNamespace(
+            open_date_utc=opened,
+            open_rate=100,
+            fee_open=0.0005,
+            fee_close=0.0007,
+            is_short=short,
+            leverage=leverage,
+            get_custom_data=state.get,
+            set_custom_data=state.__setitem__,
+        )
+
+        def price(rate, after_fill=False):
+            now = opened if after_fill else opened + 2 * BAR
+            distance = self.strategy.custom_stoploss("ETH", trade, now, rate, 0, after_fill)
+            if distance is None:
+                return None
+            return rate * (1 + (1 if short else -1) * distance / leverage)
+
+        return price, state
+
+    def test_locked_atr_future_bars_fees_and_breakeven_latch(self):
+        for short in (True, False):
+            bars = candles(FLAT, FLAT, FLAT).assign(high=100.5, low=99.5)
+            direction = -1 if short else 1
+            stop, state = self.paper_stop(bars, short)
+            self.assertAlmostEqual(stop(100, True), 100 - direction * 1.5)
+            self.assertEqual(state["swing_entry_atr"], 1)
+            bars.loc[bars.index[-3:], "high"] = 999
+            self.assertAlmostEqual(stop(100 + direction * 1.49), 100 - direction * 1.5)
+            neutral = 100 * (1 + direction * 0.0005) / (1 - direction * 0.0007)
+            self.assertAlmostEqual(stop(100 + direction * 1.5), neutral)
+            self.assertAlmostEqual(stop(100 + direction), neutral)
+            self.strategy.dp.get_analyzed_dataframe.assert_called_once()
+            # Even without saved state a later callback must use the original entry cutoff.
+            recovered, _ = self.paper_stop(bars, short)
+            self.assertAlmostEqual(recovered(100), 100 - direction * 1.5)
+
+    def test_atr_cap_and_missing_entry_history_keep_fallback(self):
+        bars = candles(FLAT, FLAT, FLAT)
+        stop, _ = self.paper_stop(bars, True, leverage=2)
+        self.assertAlmostEqual(stop(100, True), 101.5)
+        stop, _ = self.paper_stop(bars, False)
+        self.assertAlmostEqual(stop(100, True), 97)
+        stop, state = self.paper_stop(bars.tail(15), False)
+        with self.assertLogs(level="WARNING"):
+            self.assertIsNone(stop(100, True))
+        self.assertFalse(state)
+
     def test_first_confirmed_close_only_in_either_direction(self):
         for alert, follow, side, opposite in (
             (BOTTOM, UP, "long", "short"),
