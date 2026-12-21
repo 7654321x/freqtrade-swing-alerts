@@ -91,6 +91,21 @@ python scripts/batch_swing_study.py --train-days 180 --test-days 30
 - v2 默认用[已结算资金费率](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Get-Funding-Rate-History)做研究。费率不高于 −0.05% 时跳过顶空。`--no-funding-filter --atr-exit` 单独测试动态止损。关闭过滤仍计入实际历史资金费。该过滤器仅用于批量研究。
 - 将实验 JSON 传给 `python scripts/analyze_swing_attribution.py --input 报告.json --timeframe 4h`。它只统计每轮选定规则实际入场的样本外交易，输出 Markdown 和 JSON。旧版汇总缺少逐笔明细，需要重跑。各周期的资金独立，建议逐周期查看。
 
+### 高波动过滤和 5 分钟多周期研究
+
+十币顶空脚本增加 `--skip-high-vol`。滚动资金费率实验使用 `--factor-version swing-factors-v2 --funding-mode rolling`。两项均会对照相同窗口的 v1。旧归因报告的高波动档和新入场条件使用不同的统计窗口，必须重跑才能评估收益变化。
+
+[5 分钟模拟策略](user_data/strategies/Swing5mPaper.py)读取已收盘的 1h 行情，在 5m 形态收盘确认后才考虑入场。默认研究 BTC、ETH、SOL、BNB 四个 USDT 永续。准备好本机行情后，可以直接离线测试。
+
+```sh
+python scripts/download_swing_data.py --pairs BTC ETH SOL BNB --days 365
+python scripts/batch_swing_5m_study.py --train-days 45 --test-days 15
+```
+
+如已划定保留期，回测命令须追加 `--until YYYY-MM-DD`。脚本在 `user_data/study_reports/swing5m_*/` 生成 `summary.md` 和 `summary.json`，另有每档成本的逐笔文件和亏损归因。详见[实验口径和四项晋级条件](docs/experiment-log.md#5-分钟多周期实验)。研究脚本不会启动机器人。
+
+[独立模拟配置](user_data/config-swing5m-dryrun.example.json)关闭 API 服务，使用单独的模拟数据库。默认策略名为 `Swing5mPaper`，研究名 `Swing5mMultiTF` 使用相同实现。两个名称选一个即可。5 分钟策略拒绝实盘，原 4H 模拟配置保持独立。
+
 ### 4H 模拟盘的仓位和出场
 
 `swing_atr_sizing` 默认关闭。开启时，在本机模拟配置中设为 JSON 布尔值 `true`，`swing_atr_risk_usdt` 设为正数，模板为 4.5。只取连续 15 根已收盘 4H 线，用前一收盘价计算后 14 根真实波幅的均值。仓位上限为风险预算除以 `max(止损绝对值, 2 × ATR × 杠杆 / 入场价)`，再取原建议仓位和可用上限中较小者。低于交易所最小值、数据断档或过期时跳过该次入场。此开关不移动止损，跳空和费用可能使实际损失超过预算。

@@ -13,7 +13,12 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from freqtrade.strategy.swing_factors import FACTOR_V2, funding_extreme_skip
+from freqtrade.strategy.swing_factors import (
+    FACTOR_V2,
+    funding_extreme_skip,
+    funding_snapshot,
+    volatility_regime_filter,
+)
 from scripts import batch_swing_study as batch
 from scripts.swing_study.history import read_market
 from scripts.swing_study.replay import BASE, Replay, exit_path
@@ -81,6 +86,87 @@ class BatchStudyTests(TestCase):
         self.assertEqual(a[-2]["net"], 211)
         self.assertTrue(a[-1]["under_30"])
         self.assertEqual(batch.choose({"base": {"net": 0}, "trend": {"n": 29, "net": 100}}), "base")
+
+    def test_volatility_uses_only_closed_bars_and_respects_thresholds(self):
+        bars = series("2025-01-01", 230, "1h")
+        bars.loc[210, "high"] = 200
+        as_of = bars.date.iloc[211]
+        result = volatility_regime_filter(bars, as_of, interval="1h")
+        self.assertEqual(len(result), 211)
+        self.assertFalse(result.vol_ready.iloc[192])
+        self.assertTrue(result.vol_ready.iloc[193])
+        self.assertFalse(result.is_high_vol.iloc[209])
+        self.assertAlmostEqual(result.natr.iloc[-1], (2 + 99 / 14) / 100)
+        self.assertAlmostEqual(result.vol_ratio.iloc[-1], result.natr.iloc[-1] / 0.02)
+        self.assertEqual(result.vol_pct.iloc[-1], 1)
+        self.assertTrue(result.is_high_vol.iloc[-1])
+        bars.loc[211:, ["high", "low", "close"]] = [9000, 1, 5]
+        changed = volatility_regime_filter(bars, as_of)
+        pd.testing.assert_frame_equal(result, changed)
+        by_close = volatility_regime_filter(
+            bars.assign(closed_at=bars.date + pd.Timedelta(hours=1)), as_of
+        )
+        pd.testing.assert_frame_equal(result, by_close.drop(columns="closed_at"))
+        with self.assertRaises(ValueError):
+            volatility_regime_filter(bars, as_of, pct_cap=0)
+        gap = volatility_regime_filter(bars.drop(index=180), as_of, interval="1h")
+        self.assertFalse(gap.vol_ready.iloc[-1])
+
+    def test_rolling_funding_excludes_current_settlement_and_future(self):
+        times = pd.date_range("2025-01-01", periods=273, freq="8h", tz="UTC")
+        rates = pd.Series(np.linspace(-0.0002, 0.0002, len(times)), index=times)
+        rates.iloc[270] = -0.00019
+        snap = funding_snapshot(rates, times[269:271], mode="rolling")
+        self.assertEqual(snap.funding_reason.iat[0], "funding_warmup")
+        self.assertAlmostEqual(snap.funding_threshold.iat[1], rates.iloc[:270].quantile(0.10))
+        self.assertTrue(snap.funding_skip.iat[1])
+        self.assertTrue(funding_extreme_skip(rates, times[270])[0])
+        self.assertFalse(funding_extreme_skip(rates, times[270], mode="fixed")[0])
+        rates.iloc[271:] = 100
+        pd.testing.assert_frame_equal(snap, funding_snapshot(rates, times[269:271], mode="rolling"))
+        with self.assertRaises(ValueError):
+            batch.StudyOptions(funding_mode="rolling")
+
+    def test_skip_high_vol_compares_with_unfiltered_v1_and_retains_signal_time(self):
+        bars = series("2025-01-01", 576, "5min")
+        bars.loc[300, "high"] = 200
+        ts = int(bars.date.iloc[300].timestamp())
+        event = pd.DataFrame(
+            {
+                "time": [ts],
+                "closed_at": [ts + 300],
+                "label_at": [ts + 2100],
+                "timeframe": ["5m"],
+                "regime": ["range"],
+            }
+        )
+        run = Replay(
+            event,
+            {
+                BASE: pd.DataFrame(
+                    {
+                        "free_at": [ts + 600],
+                        "exit_time": [ts + 300],
+                        "net": [-1.5],
+                        "slippage": [0.01],
+                    }
+                )
+            },
+            {},
+        )
+        with patch.object(batch, "prepare", return_value=run), redirect_stdout(io.StringIO()):
+            report = batch.study(
+                {"BTC": SimpleNamespace(candles=bars)},
+                ["5m"],
+                1,
+                1,
+                batch.StudyOptions(skip_high_vol=True),
+            )
+        summary = report["comparison"]["5m"]
+        self.assertEqual((summary["v1_n"], summary["n"], summary["filter_blocked"]), (1, 0, 1))
+        self.assertEqual(
+            (summary["v1_drawdown"], summary["drawdown"], summary["net_delta"]), (1.5, 0, 1.5)
+        )
 
     def test_latest_settled_raw_funding_only_and_missing_reasons(self):
         t = pd.Timestamp("2025-01-01 08:00", tz="UTC")

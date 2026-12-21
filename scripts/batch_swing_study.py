@@ -16,16 +16,18 @@ import pandas as pd
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from freqtrade.strategy.chan_structure import SECONDS
 from freqtrade.strategy.swing_factors import (
     FACTOR_V2,
     FACTOR_VERSION,
     FACTOR_VERSIONS,
     WINDOW,
     funding_snapshot,
+    volatility_regime_filter,
 )
 from scripts.check_swing_alerts import HORIZON
 from scripts.check_swing_top_short import FEE, SLIPPAGE
-from scripts.swing_study.history import STEP, read_market
+from scripts.swing_study.history import STEP, read_market, resample
 from scripts.swing_study.inputs import DATA, FRAMES, PROJECT, contract, positive
 from scripts.swing_study.replay import BASE, NOTIONAL, performance, prepare, trades
 
@@ -43,8 +45,18 @@ class StudyOptions:
     atr_exit: bool = False
     atr_stop_mult: float = 1.5
     atr_breakeven_r: float = 1.0
+    skip_high_vol: bool = False
+    funding_mode: str = "fixed"
 
     def __post_init__(self):
+        if self.funding_mode not in {"fixed", "rolling"}:
+            raise ValueError("Unknown funding mode")
+        if self.funding_mode == "rolling" and (
+            not self.funding_filter or self.short_threshold != -0.0005
+        ):
+            raise ValueError(
+                "Rolling funding requires the v2 filter without a custom fixed threshold"
+            )
         if self.factor_version not in FACTOR_VERSIONS:
             raise ValueError("Unknown factor version")
         if self.factor_version != FACTOR_V2 and (
@@ -73,8 +85,20 @@ def candidate_run(run, market, options):
             market.funding_rates,
             pd.to_datetime(events.closed_at, unit="s", utc=True),
             options.short_threshold,
+            mode=options.funding_mode,
         )
         events = events.join(snapshot.set_axis(events.index))
+    if options.skip_high_vol:
+        tf = events.timeframe.iat[0]
+        interval = pd.Timedelta(seconds=SECONDS[tf])
+        bars = resample(market.candles, tf)
+        regime = volatility_regime_filter(
+            bars, market.candles.date.iloc[-1] + STEP, interval=interval
+        )
+        features = regime[["vol_ratio", "vol_pct", "is_high_vol", "vol_ready"]].copy()
+        features.index = pd.DatetimeIndex(regime.date).as_unit("s").asi8
+        events = events.join(features, on="time")
+        events["vol_skip"] = ~events.vol_ready.eq(True) | events.is_high_vol.eq(True)
     outcome = run.outcomes["atr" if options.atr_exit else BASE]
     return replace(run, events=events, outcomes={BASE: outcome})
 
@@ -102,11 +126,13 @@ def window_trades(replay, start, end, rule):
         mask &= events.regime.isin(["down", "range"])
     elif rule != "base":
         raise ValueError("Unknown rule")
-    if "funding_skip" not in events:
+    filters = [name for name in ("funding_skip", "vol_skip") if name in events]
+    if not filters:
         return trades(replay, mask.to_numpy()), 0
     # Filter before allocating positions. A rejected signal cannot occupy a slot.
-    kept = trades(replay, (mask & ~events.funding_skip).to_numpy())
-    rejected = events.loc[mask & events.funding_skip, "closed_at"].to_numpy()
+    blocked = events[filters].any(axis=1)
+    kept = trades(replay, (mask & ~blocked).to_numpy())
+    rejected = events.loc[mask & blocked, "closed_at"].to_numpy()
     # Exclude signals that would have been ignored anyway during an open position.
     prior = kept.closed_at.to_numpy().searchsorted(rejected, side="right")
     available = np.r_[-1, kept.free_at.to_numpy()][prior]
@@ -158,7 +184,18 @@ def trade_details(records, fold, rule):
         "net",
         "reason",
     ]
-    fields.extend(k for k in ("funding_rate", "funding_reason") if k in records)
+    fields.extend(
+        k
+        for k in (
+            "funding_rate",
+            "funding_reason",
+            "funding_threshold",
+            "funding_rolling",
+            "vol_ratio",
+            "vol_pct",
+        )
+        if k in records
+    )
     frame = records[fields].rename(columns={"closed_at": "entry_time", "reason": "exit_reason"})
     frame = frame.assign(
         pair=frame.pop("coin").map(contract), side="short", sample="oos", fold=fold, rule=rule
@@ -225,7 +262,7 @@ def study(markets, timeframes, train_days, test_days, options=None):
             coin: prepare(market, coin, tf, "batch", exits=[BASE], atr_exit=atr_exit)
             for coin, market in markets.items()
         }
-        if options.factor_version == FACTOR_V2:
+        if options.factor_version == FACTOR_V2 or options.skip_high_vol:
             baseline = evaluate(runs, periods, tf)
             candidates = {c: candidate_run(run, markets[c], options) for c, run in runs.items()}
             results = evaluate(candidates, periods, tf, details=details)
@@ -236,6 +273,8 @@ def study(markets, timeframes, train_days, test_days, options=None):
         comparison[tf] = {
             "v1_n": baseline[-1]["n"],
             "v1_net": baseline[-1]["net"],
+            "v1_drawdown": baseline[-1]["drawdown"],
+            "drawdown": results[-1]["drawdown"],
             "n": results[-1]["n"],
             "net": results[-1]["net"],
             "filter_blocked": results[-1]["filter_blocked"],
@@ -264,8 +303,24 @@ def study(markets, timeframes, train_days, test_days, options=None):
             "volatility": "14 closed true ranges / close vs prior 60 ATR% terciles",
             "horizon_bars": HORIZON,
             "features": list(FACTOR_VERSIONS[options.factor_version]),
+            "skip_high_vol": options.skip_high_vol,
+            "high_vol_filter": {
+                "atr": 14,
+                "median": 100,
+                "ratio_cap": 1.45,
+                "rank": 180,
+                "pct_cap": 0.8,
+            }
+            if options.skip_high_vol
+            else None,
             "funding_filter": options.funding_filter,
-            "short_threshold": options.short_threshold if options.funding_filter else None,
+            "funding_mode": options.funding_mode if options.funding_filter else None,
+            "funding_quantile": {"days": 90, "tail": 0.1}
+            if options.funding_mode == "rolling"
+            else None,
+            "short_threshold": options.short_threshold
+            if options.funding_filter and options.funding_mode == "fixed"
+            else None,
             "atr_exit": options.atr_exit,
             "atr_stop_mult": options.atr_stop_mult if options.atr_exit else None,
             "atr_breakeven_r": options.atr_breakeven_r if options.atr_exit else None,
@@ -315,17 +370,21 @@ def main(argv=None):
     parser.add_argument("--no-funding-filter", action="store_true", help="Isolate v2 exit changes")
     parser.add_argument("--short-threshold", type=float, default=-0.0005)
     parser.add_argument("--atr-exit", action="store_true")
+    parser.add_argument("--skip-high-vol", action="store_true")
+    parser.add_argument("--funding-mode", choices=("fixed", "rolling"), default="fixed")
     parser.add_argument("--atr-stop-mult", type=float, default=1.5)
     parser.add_argument("--atr-breakeven-r", type=float, default=1.0)
     args = parser.parse_args(argv)
     try:
         options = StudyOptions(
-            args.factor_version,
-            args.no_funding_filter,
-            args.short_threshold,
-            args.atr_exit,
-            args.atr_stop_mult,
-            args.atr_breakeven_r,
+            factor_version=args.factor_version,
+            no_funding_filter=args.no_funding_filter,
+            short_threshold=args.short_threshold,
+            atr_exit=args.atr_exit,
+            atr_stop_mult=args.atr_stop_mult,
+            atr_breakeven_r=args.atr_breakeven_r,
+            skip_high_vol=args.skip_high_vol,
+            funding_mode=args.funding_mode,
         )
     except ValueError as error:
         parser.error(str(error))

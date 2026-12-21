@@ -33,8 +33,103 @@ FACTOR_V2 = "swing-factors-v2"
 FACTOR_VERSIONS = {FACTOR_VERSION: FEATURES, FACTOR_V2: (*FEATURES, "funding_rate")}
 
 
+def closed_atr_series(bars, interval):
+    """A fixed 14-range ATR seeded only by the preceding close and consecutive bars."""
+    prior = bars.close.shift(1)
+    true_range = np.maximum(bars.high, prior) - np.minimum(bars.low, prior)
+    valid = bars.date.diff().eq(interval) & bars.volume.gt(0)
+    return true_range.where(valid & bars.volume.shift().gt(0)).rolling(14).mean()
+
+
+def compute_closed_volatility_regime(
+    dataframe,
+    atr_window=14,
+    baseline_window=100,
+    ratio_cap=1.45,
+    pct_window=180,
+    pct_cap=0.80,
+):
+    """Label each row at its close. Callers align these values to decisions by close time."""
+    if any(type(n) is not int or n < 2 for n in (atr_window, baseline_window, pct_window)):
+        raise ValueError("Volatility windows must be integers >= 2")
+    if not (np.isfinite(ratio_cap) and ratio_cap > 0 and 0 < pct_cap <= 1):
+        raise ValueError("Invalid volatility thresholds")
+    frame = dataframe.copy()
+    atr = talib.ATR(
+        *(frame[k].to_numpy(dtype=float) for k in ("high", "low", "close")), timeperiod=atr_window
+    )
+    natr = pd.Series(atr, index=frame.index) / frame.close.where(frame.close > 0)
+    baseline = natr.rolling(baseline_window).median()
+    frame["natr"] = natr
+    frame["vol_ratio"] = natr / baseline.where(baseline > 0)
+    frame["vol_pct"] = natr.rolling(pct_window).rank(pct=True)
+    frame["vol_ready"] = np.isfinite(frame.vol_ratio) & np.isfinite(frame.vol_pct)
+    frame["is_high_vol"] = (frame.vol_ratio > ratio_cap) | (frame.vol_pct > pct_cap)
+    return frame
+
+
+def volatility_regime_filter(
+    dataframe,
+    as_of,
+    atr_window=14,
+    baseline_window=100,
+    ratio_cap=1.45,
+    pct_window=180,
+    pct_cap=0.80,
+    *,
+    interval=None,
+):
+    """Remove unfinished rows before computing ATR. Dates are UTC opening times."""
+    cutoff = pd.Timestamp(as_of)
+    if cutoff.tz is None:
+        raise ValueError("Expected a timezone-aware as_of")
+    if "closed_at" in dataframe:
+        raw = dataframe.closed_at
+        closes = (
+            pd.to_datetime(raw, unit="s", utc=True)
+            if pd.api.types.is_numeric_dtype(raw)
+            else pd.DatetimeIndex(raw)
+        )
+    else:
+        dates = pd.DatetimeIndex(dataframe.date if "date" in dataframe else dataframe.index)
+        if interval is None:
+            visible = dates[dates <= cutoff]
+            if len(visible) < 2:
+                raise ValueError("Supply a candle interval or closed_at")
+            interval = visible[1] - visible[0]
+        interval = pd.Timedelta(interval)
+        if interval <= pd.Timedelta(0):
+            raise ValueError("Expected a positive candle interval")
+        closes = dates + interval
+    closes = pd.DatetimeIndex(closes)
+    if closes.tz is None:
+        raise ValueError("Expected timezone-aware candles")
+    eligible = closes <= cutoff
+    times = closes[eligible]
+    if not times.is_monotonic_increasing or times.has_duplicates:
+        raise ValueError("Expected ordered unique candle closes")
+    frame = compute_closed_volatility_regime(
+        dataframe.loc[eligible], atr_window, baseline_window, ratio_cap, pct_window, pct_cap
+    )
+    if interval is not None:
+        lookback = atr_window + max(baseline_window, pct_window) - 1
+        complete = (
+            times.to_series(index=frame.index).diff(lookback).eq(lookback * pd.Timedelta(interval))
+        )
+        frame["vol_ready"] &= complete
+    return frame
+
+
 def funding_snapshot(
-    funding_series, as_of, short_threshold=-0.0005, long_threshold=0.001, *, side="short"
+    funding_series,
+    as_of,
+    short_threshold=-0.0005,
+    long_threshold=0.001,
+    *,
+    side="short",
+    mode="fixed",
+    window_days=90,
+    quantile=0.10,
 ):
     """Join only the most recent settlement at or before each timezone-aware decision."""
     if side not in {"short", "long"}:
@@ -45,6 +140,10 @@ def funding_snapshot(
         and short_threshold < 0 < long_threshold
     ):
         raise ValueError("Expected finite negative short and positive long thresholds")
+    if mode not in {"fixed", "rolling", "auto"} or not 0 < quantile < 0.5:
+        raise ValueError("Invalid funding mode or quantile")
+    if type(window_days) is not int or window_days < 1:
+        raise ValueError("Expected a positive funding history in days")
     decisions = pd.DatetimeIndex(as_of)
     if decisions.tz is None or decisions.hasnans:
         raise ValueError("Funding decisions require timezone-aware timestamps")
@@ -54,6 +153,10 @@ def funding_snapshot(
         rates = rates.set_index("date")[column] if "date" in rates and column in rates else None
     values = np.full(len(decisions), np.nan)
     stale = np.zeros(len(decisions), dtype=bool)
+    threshold = np.full(
+        len(decisions), short_threshold if side == "short" else long_threshold, dtype=float
+    )
+    rolling_ready = np.zeros(len(decisions), dtype=bool)
     if rates is not None and not rates.empty:
         if (
             not isinstance(rates.index, pd.DatetimeIndex)
@@ -69,22 +172,61 @@ def funding_snapshot(
         latest = rates.iloc[loc[seen]]
         values[seen] = pd.to_numeric(latest, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
         stale[seen] = decisions[seen] - latest.index > pd.Timedelta(hours=8)
+        if mode != "fixed" and seen.any():
+            # Snapshot the historical distribution immediately before this settlement.
+            history = pd.to_numeric(rates.iloc[: loc.max() + 1], errors="coerce")
+            if history.index.has_duplicates:
+                raise ValueError("Expected unique funding timestamps")
+            period = pd.Timedelta(days=window_days)
+            q = quantile if side == "short" else 1 - quantile
+            bounds = history.rolling(period, closed="left", min_periods=3 * window_days).quantile(q)
+            bounds = bounds.where(history.index >= history.index[0] + period)
+            historical = bounds.iloc[loc[seen]].to_numpy()
+            rolling_ready[seen] = np.isfinite(historical)
+            threshold[seen] = np.where(np.isfinite(historical), historical, threshold[seen])
     missing = ~np.isfinite(values)
     values[stale | missing] = np.nan
-    blocked = values <= short_threshold if side == "short" else values >= long_threshold
+    warming = ~rolling_ready & (mode == "rolling")
+    threshold[warming] = np.nan
+    blocked = values <= threshold if side == "short" else values >= threshold
     extreme = "extreme_negative_funding" if side == "short" else "extreme_positive_funding"
     reason = np.select(
-        [missing, stale, blocked], ["missing_funding", "stale_funding", extreme], default=""
+        [missing, stale, warming, blocked],
+        ["missing_funding", "stale_funding", "funding_warmup", extreme],
+        default="",
     )
-    return pd.DataFrame({"funding_rate": values, "funding_skip": blocked, "funding_reason": reason})
+    return pd.DataFrame(
+        {
+            "funding_rate": values,
+            "funding_skip": blocked,
+            "funding_reason": reason,
+            "funding_threshold": threshold,
+            "funding_rolling": rolling_ready,
+        }
+    )
 
 
 def funding_extreme_skip(
-    funding_series, as_of, short_threshold=-0.0005, long_threshold=0.001, *, side="short"
+    funding_series,
+    as_of,
+    short_threshold=-0.0005,
+    long_threshold=0.001,
+    *,
+    side="short",
+    mode="auto",
+    window_days=90,
+    quantile=0.10,
 ):
-    """Missing or stale settlements are flagged, never treated as a zero rate."""
+    """Default to trailing percentiles after warm-up, retaining legacy floors before then."""
     row = funding_snapshot(
-        funding_series, [as_of], short_threshold, long_threshold, side=side
+        funding_series,
+        [as_of],
+        short_threshold,
+        long_threshold,
+        side=side,
+        mode=mode,
+        window_days=window_days,
+        quantile=quantile,
     ).iloc[0]
     return bool(row.funding_skip), row.funding_reason or None
 

@@ -19,6 +19,7 @@ LABELS = {
     "target": "止盈",
     "timeout": "持有到期",
     "time_24h": "24 小时到期",
+    "time_4h": "4 小时到期",
     "opposite_deep": "反向信号",
     "breakeven": "保本止损",
     "low": "低",

@@ -9,7 +9,7 @@ import pandas as pd
 from freqtrade.strategy.chan_structure import SECONDS
 from freqtrade.strategy.price_action import price_action_snapshot
 from freqtrade.strategy.swing_entries import top_short_events
-from freqtrade.strategy.swing_factors import short_factors
+from freqtrade.strategy.swing_factors import closed_atr_series, short_factors
 from freqtrade.strategy.swing_risk import atr_stop_prices
 from scripts.check_swing_alerts import HORIZON
 from scripts.check_swing_top_short import FEE, SLIPPAGE
@@ -92,10 +92,7 @@ def settle(market, start, stop_at, entry, exit_price):
 
 def entry_volatility(bars, seconds):
     """At the signal close, compare ATR% to the preceding 60 completed observations."""
-    prior = bars.close.shift(1)
-    true_range = np.maximum(bars.high, prior) - np.minimum(bars.low, prior)
-    valid = bars.date.diff().eq(pd.Timedelta(seconds=seconds)) & bars.volume.gt(0)
-    atr = true_range.where(valid & bars.volume.shift().gt(0)).rolling(14).mean()
+    atr = closed_atr_series(bars, pd.Timedelta(seconds=seconds))
     pct = atr / bars.close * 100
     reference = pct.shift().rolling(60)
     low, high = reference.quantile(1 / 3), reference.quantile(2 / 3)

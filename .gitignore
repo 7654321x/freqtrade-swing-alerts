@@ -160,9 +160,11 @@ docker-compose-*.yml
 /user_data/*
 !/user_data/config-futures-dryrun.example.json
 !/user_data/config-swing4h-dryrun.example.json
+!/user_data/config-swing5m-dryrun.example.json
 !/user_data/strategies/
 /user_data/strategies/*
 !/user_data/strategies/Swing4hPaper.py
+!/user_data/strategies/Swing5mPaper.py
 !/user_data/strategies/RuleBacktestStrategy.py
 
 !/docs/
@@ -183,6 +185,7 @@ docker-compose-*.yml
 !/scripts/download_swing_data.py
 !/scripts/run_alert_notifier.py
 !/scripts/batch_swing_study.py
+!/scripts/batch_swing_5m_study.py
 !/scripts/analyze_swing_attribution.py
 !/scripts/start_viewer.sh
 !/scripts/start_paper_bot.sh
