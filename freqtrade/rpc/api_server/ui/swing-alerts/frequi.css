@@ -1,0 +1,71 @@
+/* Kept outside the upstream Vue tree so changing FreqUI routes keeps the monitor alive. */
+/* Reserve a strip below the Vue viewport, clear of the native zoom slider and mobile nav. */
+:root { --ft-tool-height: 40px; }
+#app > .h-dvh { height: calc(100dvh - var(--ft-tool-height)); }
+#ft-tools {
+  position: fixed;
+  z-index: 1;
+  inset: auto 0 0;
+  height: var(--ft-tool-height);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  background: #182538;
+  border-top: 1px solid #41536a;
+  font: 600 13px/1.4 system-ui, sans-serif;
+}
+#ft-tools a, #ft-paper-login {
+  padding: 4px 10px;
+  border: 1px solid #556680;
+  border-radius: 7px;
+  background: #182538;
+  color: #f3f6fd;
+  text-decoration: none;
+  white-space: nowrap;
+}
+#ft-tools a:hover, #ft-tools a:focus-visible, #ft-paper-login:hover { background: #29425b; }
+#ft-paper-login { cursor: pointer; margin-right: auto; }
+#ft-tools > [role="status"] { color: #ffd594; font-size: 12px; }
+body:not(:has(#app form #url-input)) #ft-paper-login,
+body:not(:has(#app form #url-input)) #ft-tools > [role="status"] { display: none; }
+#ft-swing-state:not(:empty) {
+  display: inline;
+  color: #b6d9e5;
+  font-size: 12px;
+  font-weight: 500;
+  margin-left: 10px;
+  white-space: normal;
+}
+#ft-swing-state[data-state="top"] { color: #ffaabb; }
+#ft-swing-state[data-state="bottom"] { color: #78e4c7; }
+#ft-swing-state[data-state="watch"] { color: #ffd594; }
+#ft-swing-state[data-state="turn"] { color: #ffc08a; }
+#ft-swing-state[data-state="trend"] { color: #93beff; }
+#ft-swing-state[data-state="short"] { color: #e3bcff; }
+#ft-swing-state[data-state="error"] { color: #ffd594; }
+#ft-swings[data-new="true"] { outline: 2px solid #f5b641; }
+#ft-swing-panel {
+  position: fixed;
+  inset: 0;
+  width: min(1760px, 97vw);
+  height: 95dvh;
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #f3f6f7;
+}
+#ft-swing-panel::backdrop { background: rgb(11 26 39 / 52%); }
+#ft-swing-panel iframe { display: block; width: 100%; height: 100%; border: none; }
+@media (max-width: 640px) {
+  :root { --ft-tool-height: 58px; }
+  #ft-swing-panel { width: 100vw; height: 100dvh; border-radius: 0; }
+  #ft-tools { padding: 0 6px; }
+  #ft-tools a { padding: 5px 7px; }
+  #ft-swing-state:not(:empty) { display: block; margin: 0; font-size: 11px; }
+}

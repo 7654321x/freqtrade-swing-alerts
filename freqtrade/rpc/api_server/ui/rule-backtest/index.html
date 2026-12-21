@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>通用回测 · Freqtrade</title>
+  <link rel="stylesheet" href="/rule-backtest/style.css">
+  <script type="module" src="/rule-backtest/app.js"></script>
+</head>
+<body>
+  <header class="topbar"><a href="/" class="back">← Freqtrade</a><h1>通用回测</h1><span>历史模拟 · UTC+8</span></header>
+  <main>
+    <p role="status" id="status" class="status">正在读取本地行情…</p>
+    <form id="login" aria-labelledby="login-title" method="post" action="/api/v1/token/login" hidden>
+      <h2 id="login-title">登录 Freqtrade</h2>
+      <div class="fields"><label for="username">用户名<input name="username" id="username" autocomplete="username" required></label><label for="password">密码<input name="password" type="password" id="password" autocomplete="current-password" required></label><button>登录</button></div>
+    </form>
+    <div class="workspace" id="workspace" hidden>
+      <form id="backtest" aria-labelledby="setup-title" method="post" action="/api/v1/rule-backtest">
+        <h2 id="setup-title">回测设置</h2>
+        <fieldset><legend>行情与策略</legend>
+          <label for="market">交易对与周期<select name="market" id="market" required></select></label>
+          <div class="fields"><label for="start">开始日期<input type="date" id="start" name="start" required></label><label for="end">结束日期<input type="date" id="end" name="end" required></label></div>
+          <label for="strategy">策略<select name="strategy" id="strategy"><option value="rules">自定义规则</option><option value="v11">策略1 · V11</option></select></label>
+        </fieldset>
+        <div id="conditions">
+          <fieldset data-group="entry"><legend>入场条件</legend><label for="entry_mode">组合方式<select name="entry_mode" id="entry_mode"><option value="all">全部满足</option><option value="any">任一满足</option></select></label><div class="conditions"></div><button type="button" class="add">添加入场条件</button></fieldset>
+          <fieldset data-group="exit"><legend>离场条件</legend><label for="exit_mode">组合方式<select name="exit_mode" id="exit_mode"><option value="any">任一满足</option><option value="all">全部满足</option></select></label><div class="conditions"></div><button type="button" class="add">添加离场条件</button></fieldset>
+          <label for="side">方向<select name="side" id="side"><option value="long">只做多</option><option value="short">只做空（规则镜像）</option><option value="both">双向（空单规则镜像）</option></select></label>
+          <div class="fields"><label for="stop_pct">止损 %<input type="number" id="stop_pct" name="stop_pct" min="0.01" max="100" step="0.01" value="1" required></label><label for="target_pct">止盈 %（0 关闭）<input type="number" id="target_pct" name="target_pct" min="0" max="100" step="0.01" value="2" required></label></div>
+        </div>
+        <fieldset><legend>资金与费用</legend>
+          <div class="fields"><label for="wallet">起始资金<input type="number" id="wallet" name="wallet" value="1000" min="1" step="any" required></label><label for="stake">每笔名义金额<input type="number" id="stake" name="stake" value="100" min="1" step="any" required></label></div>
+          <label for="fee_pct">单边手续费 %<input type="number" id="fee_pct" name="fee_pct" value="0.04" min="0" max="5" step="0.001" required></label>
+        </fieldset>
+        <button id="run" type="submit" class="primary">运行回测</button>
+      </form>
+      <section class="results" aria-labelledby="result-title">
+        <div class="result-head"><h2 id="result-title">回测结果</h2><span id="run-caption">选择行情与策略后开始</span><a id="candle-link" class="back" href="#candle-heading" hidden>查看 K 线</a></div>
+        <dl id="stats" class="stats" hidden></dl>
+        <div id="report" class="report" hidden></div>
+        <h3 id="candle-heading" hidden>K 线与成交</h3>
+        <div id="chart" class="chart" aria-label="K 线图，交易明细可定位买卖点"></div>
+        <div class="table-wrap" id="ledger" hidden><table><caption>逐笔交易</caption>
+          <thead><tr><th>开仓时间</th><th>方向</th><th>开仓</th><th>平仓</th><th>持仓</th><th>价格盈亏</th><th>手续费</th><th>资金费</th><th>净盈亏</th><th>离场原因</th></tr></thead>
+          <tbody id="trades"></tbody>
+        </table></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

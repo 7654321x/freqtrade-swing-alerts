@@ -1,0 +1,632 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  alertOverlay, chartLabel, chartSignals, labelPrice, liveMove, pattern,
+  divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
+  macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
+  factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, freshCloses, pivotKey, warningOutcome,
+} from '../../freqtrade/rpc/api_server/ui/swing-alerts/signals.js';
+import { localLogin, paperLogin } from '../../freqtrade/rpc/api_server/ui/swing-alerts/session.js';
+
+const interval = 14400;
+
+const warmBands = (seconds = interval) => Array.from({ length: 30 }, (_, i) => ({
+  time: i * seconds, open: 100, high: 101, low: 99, close: i % 2 ? 100.5 : 99.5, volume: 1,
+}));
+const probe = { time: 30 * interval, open: 100, high: 100, low: 94, close: 95, volume: 5 };
+const rebound = { time: 31 * interval, open: 95, high: 99.5, low: 94.5, close: 99, volume: 4 };
+
+test('BOLL 20,2 uses population deviation and keeps warning prices fixed during the bar', () => {
+  const history = warmBands();
+  const before = bollingerStudy([...history, probe], probe.time, interval);
+  const after = bollingerStudy([...history, {...probe,close:100}], probe.time, interval);
+  assert.equal(before.lines.has(18 * interval), false);
+  assert.deepEqual(before.lines.get(19 * interval), {upper:101,mid:100,lower:99});
+  assert.notDeepEqual(before.lines.get(probe.time), after.lines.get(probe.time));
+  assert.deepEqual(before.levels, after.levels);
+  assert.equal(before.levels.bottom, 99);
+  assert.equal(before.levels.top, 101);
+  assert.equal(before.live.length, 1);
+  assert.equal(after.live.length, 1);
+  assert.equal(before.alerts.length + before.warnings.length + after.alerts.length, 0);
+  assert.equal(before.live[0].closed_at, undefined);
+  assert.equal(labelPrice(before.live[0]), 99);
+  assert.equal(chartLabel(before.live[0]), '底预警 · 未收盘');
+});
+
+test('the five intervals separate intrabar alerts from same-close reversals without repainting', () => {
+  for (const seconds of [300,900,3600,14400,86400]) {
+    for (const side of ['top','bottom']) {
+      const t = 30 * seconds;
+      const bar = {...probe,time:t,close:100,high:side==='top'?106:100,low:side==='top'?100:94};
+      const sample = [...warmBands(seconds),bar];
+      const open = bollingerStudy(sample,t,seconds);
+      const closed = bollingerStudy(sample,t+seconds,seconds);
+      assert.equal(open.alerts.length, 0);
+      assert.equal(open.live[0].side, side);
+      assert.equal(closed.live.length, 0);
+      assert.equal(closed.alerts.length, 1);
+      const s = closed.alerts[0];
+      assert.equal(s.side, side);
+      assert.equal(s.time, t);
+      assert.equal(s.closed_at, t+seconds);
+      assert.equal(s.delay_bars, 0);
+      assert.equal(heading(s), side==='top'?'顶':'底');
+      assert.equal(s.extreme, side==='top'?106:94);
+      const next = bollingerStudy([...sample,{...bar,time:t+seconds,high:115,low:87}],t+2*seconds,seconds);
+      assert.deepEqual(next.alerts, closed.alerts);
+      const data = {boll:closed,timeframe:seconds+'s',closed_through:t+seconds,seconds,structure:[]};
+      assert.deepEqual(filterSignals(data,'boll','band','all'),[s]);
+      assert.deepEqual(filterSignals(data,'boll','risk','all'),closed.warnings);
+      assert.deepEqual(filterSignals(data,'boll','all','all'),[s]);
+      assert.equal(freshAlert({...data,boll:open,closed_through:t},data,'boll'),s);
+      assert.equal(freshAlert(data,data,'boll'),null);
+    }
+  }
+});
+
+test('a rebound can confirm only on the next actual close and never backdates the bottom', () => {
+  const prefix = [...warmBands(), probe];
+  const end = rebound.time + interval;
+  const waiting = bollingerStudy([...prefix, rebound], rebound.time, interval);
+  assert.deepEqual(waiting.alerts, []);
+  const done = bollingerStudy([...prefix, rebound], end, interval);
+  assert.equal(done.alerts.length, 1);
+  const s = done.alerts[0];
+  assert.deepEqual([s.pivot_time,s.time,s.closed_at,s.price,s.extreme,s.delay_bars],
+    [probe.time,rebound.time,end,99,94,1]);
+  assert.deepEqual(done.warnings,waiting.warnings);
+  // A lower low cancels the original setup. It may qualify on its own wick.
+  const replacement = bollingerStudy([...prefix,{...rebound,low:93}],end,interval);
+  assert.deepEqual(replacement.alerts.map(v => [v.pivot_time,v.extreme,v.delay_bars]),
+    [[rebound.time,93,0]]);
+  const no = [{...rebound,low:93,close:93}, {...rebound,close:96}, {...rebound,volume:0}, {...rebound,time:end}];
+  for (const bar of no) {
+    assert.deepEqual(bollingerStudy([...prefix,bar],end+interval,interval).alerts,[]);
+  }
+  const late = [...prefix,{...rebound,close:96},{...rebound,time:end}];
+  assert.deepEqual(bollingerStudy(late,end+interval,interval).alerts,[]);
+});
+
+test('no forced turns on band walks, small tags, flat markets, gaps or two-sided sweeps', () => {
+  const history = warmBands();
+  for (const b of [{...probe,close:94},{...probe,high:106},{...probe,low:98.9,close:100}]) {
+    assert.deepEqual(bollingerStudy([...history,b],rebound.time,interval).alerts,[]);
+  }
+  const walk = [0,1,2].map(i => ({...probe,time:probe.time+i*interval,open:100-i*6,
+    high:100-i*6,low:94-i*6,close:94-i*6}));
+  const result = bollingerStudy([...history,...walk],probe.time+3*interval,interval);
+  assert.equal(result.warnings.length, 1);
+  assert.deepEqual(result.alerts, []);
+  for (const sample of [history.map(b=>({...b,close:100})),history.slice(10),
+    history.filter((_,i)=>i!==19),history.map((b,i)=>i===19?{...b,volume:0}:b)]) {
+    const empty = bollingerStudy([...sample,probe],probe.time,interval);
+    assert.equal(empty.levels,null);
+    assert.deepEqual(empty.live,[]);
+  }
+});
+
+test('a live warning is delivered once, never on load, switch or delayed reconnection', () => {
+  const initial = {symbol:'ETHUSDT',timeframe:'4h',as_of:probe.time+1,closed_through:probe.time,
+    boll:bollingerStudy([...warmBands(),{...probe,low:99,close:100}],probe.time,interval)};
+  const now = {...initial,as_of:probe.time+16,boll:bollingerStudy([...warmBands(),probe],probe.time,interval)};
+  assert.equal(freshBandRisks(initial,now).length,1);
+  const observed = new Map([[pivotKey(now.boll.live[0]), { at: now.as_of, price: 95 }]]);
+  assert.deepEqual(freshBandRisks(initial,now,observed),[]);
+  for (const prior of [null,now,{...initial,timeframe:'1d'},{...initial,symbol:'BTCUSDT'},
+    {...initial,as_of:probe.time-60},{...initial,as_of:now.as_of+1}]) {
+    assert.deepEqual(freshBandRisks(prior,now),[]);
+  }
+});
+
+test('the live strip waits for a full cooldown history and non-flat closes', () => {
+  for (const count of [24, 25, 26, 27]) {
+    const sample = [...warmBands().slice(-count), probe];
+    const study = bollingerStudy(sample, probe.time, interval);
+    assert.equal(!!study.levels, count === 27);
+    assert.equal(study.live.length, count === 27 ? 1 : 0);
+  }
+  const flat = warmBands().map(b => ({ ...b, close: 100.1 }));
+  const study = bollingerStudy([...flat, probe], probe.time, interval);
+  assert.equal(study.levels, null);
+  assert.deepEqual(study.live, []);
+});
+
+test('warning history separates same-bar turns, delayed turns, waiting and rejected warnings', () => {
+  const snapshot = (bars, through) => ({
+    seconds: interval, closed_through: through, boll: bollingerStudy([...warmBands(), ...bars], through, interval),
+  });
+  const pending = snapshot([probe], rebound.time);
+  const risk = pending.boll.warnings[0];
+  assert.equal(warningOutcome(risk, pending).text, '等待次根收盘');
+  const now = snapshot([{ ...probe, close: 100 }], rebound.time);
+  assert.equal(warningOutcome(now.boll.warnings[0], now).text, '当根确认');
+  const later = snapshot([probe, rebound], rebound.time + interval);
+  const outcome = warningOutcome(risk, later);
+  assert.equal(outcome.text, '次根确认');
+  assert.equal(outcome.turn.time, rebound.time);
+  const failed = snapshot([probe, { ...rebound, low: 93 }], rebound.time + interval);
+  assert.equal(warningOutcome(risk, failed).text, '未确认顶底');
+  for (const b of [{ ...probe, close: 94 }, { ...probe, high: 106 }]) {
+    const no = snapshot([b], rebound.time);
+    assert.equal(warningOutcome(no.boll.warnings[0], no).text, '未确认顶底');
+  }
+});
+
+test('a trend and band turn at the same close are both delivered, without a historical replay', () => {
+  const closed_through = rebound.time + interval;
+  const boll = bollingerStudy([...warmBands(), probe, rebound], closed_through, interval);
+  const trend = { ...boll.alerts[0], stage: 'trend', side: 'top', pivot_time: probe.time - interval };
+  const now = { closed_through, boll, structure: [trend], timeframe: '4h', symbol: 'ETHUSDT' };
+  assert.deepEqual(freshCloses({ ...now, closed_through: rebound.time }, now, 'boll'), [trend, boll.alerts[0]]);
+  assert.deepEqual(freshCloses(now, now, 'boll'), []);
+  assert.deepEqual(freshCloses(null, now, 'boll'), []);
+});
+
+test('research separates direction counts, returns and the optional uptrend veto', () => {
+  const sample = {eligible:60, down:36, regimes:{range:{n:18,down:8}, down:{n:5,down:3}},
+    returns:{base:{n:55,win_pct:40,net:-3.1,drawdown:12,net_double_slip:-5,payoff:1.2},
+      trend:{n:21,win_pct:55,net:0.1,drawdown:8.4,net_double_slip:-1,payoff:2.4}}};
+  assert.deepEqual(researchRow(sample,'base'),['36 / 60','55','40.0%','1.20','-3.10','12.00','-5.00']);
+  assert.deepEqual(researchRow(sample,'trend'),['11 / 23','21','样本少','—','+0.10','8.40','-1.00']);
+});
+
+test('market breakdown identifies a missing lookback separately from a rising market', () => {
+  const period = {regimes: {up:{n:3,down:0},range:{n:28,down:18},down:{n:4,down:1},unknown:{n:1,down:0}}};
+  const base = ['上涨中 0 / 3', '震荡 18 / 28', '下跌中 1 / 4', '历史不足 0 / 1'];
+  assert.deepEqual(regimeBreakdown(period, 'base'), base);
+  assert.deepEqual(regimeBreakdown(period, 'trend'), [base[0] + '（跳过）', base[1], base[2], base[3] + '（跳过）']);
+  assert.deepEqual(regimeBreakdown({regimes:{}}, 'trend'), ['上涨中 无样本', '震荡 无样本', '下跌中 无样本']);
+});
+
+test('signals never show a training forecast or a failed model as a probability', () => {
+  const ctx = {regime:'up',peak_rsi:72,volume_ratio:1.2,atr_pct:2.4,probability:.71};
+  const report = {context:{100:ctx},state:'ok',status:'passed',cutoff:400};
+  const signal = {time:100,closed_at:400};
+  assert.match(factorText(report,signal).score,/71.0%/);
+  assert.match(factorText(report,signal).label,/上涨中/);
+  for (const [drop, expected] of [[2.5, '下降 2.5'], [-1, '上升 1.0'], [0, '持平']]) {
+    ctx.k_drop = drop;
+    assert.ok(factorText(report,signal).note.includes('K 值较前顶' + expected));
+  }
+  assert.doesNotMatch(factorText(report,{...signal,closed_at:399}).score,/%/);
+  for (const status of ['insufficient','failed','transfer']) {
+    assert.doesNotMatch(factorText({...report,status},signal).score,/%/);
+  }
+  assert.equal(factorText(null,signal).score,'');
+});
+const top = { time: 0, closed_at: interval, side: 'top', extreme: 112 };
+const bottom = { ...top, side: 'bottom', extreme: 88 };
+const bars = (...closes) => closes.map((close, i) => ({ time: i * interval, high: 110, low: 90, close }));
+
+test('top shorts are confirmed once at the break on each interval, never at the peak or preview', () => {
+  for (const [timeframe, seconds] of [['5m',300],['15m',900],['1h',3600],['4h',14400],['1d',86400]]) {
+    const s = {...top, stage:'short', time:2*seconds, closed_at:3*seconds,
+      price:97, level:99, pivot_time:0, setup_time:seconds, delay_bars:1};
+    const now = {timeframe, seconds, symbol:'ETHUSDT', closed_through:3*seconds,
+      top_shorts:[s], preview:{...top,time:3*seconds,deep:true}};
+    const before = {...now,closed_through:2*seconds};
+    assert.equal(views[timeframe].length,3);
+    assert.deepEqual(modeAlerts(before,'short'),[]);
+    assert.deepEqual(filterSignals(now,'short','local','bottom'),[s]);
+    assert.equal(pendingAlert(now,'short'),null);
+    assert.equal(freshAlert(null,now,'short'),null);
+    assert.equal(freshAlert(before,now,'short'),s);
+    assert.equal(freshAlert(now,now,'short'),null);
+    assert.equal(chartLabel(s),'顶空');
+    assert.equal(tone(s),'short');
+    assert.equal(labelPrice(s),97);
+    assert.match(pattern(s), /第 1 根收盘跌破/);
+    assert.equal(shortSummary(now,now.symbol,timeframe,3*seconds+1).age,0);
+    assert.equal(shortSummary(now,now.symbol,timeframe,4*seconds),null);
+    assert.equal(shortSummary(now,'BTCUSDT',timeframe,3*seconds),null);
+    assert.equal(shortSummary(now,now.symbol,'other',3*seconds),null);
+    const next = {...now,closed_through:4*seconds};
+    assert.deepEqual(shortSummary(next,now.symbol,timeframe,4*seconds),{latest:s,age:1});
+    assert.equal(freshAlert(now,next,'short'),null);
+    assert.equal(shortSummary({...now,top_shorts:[]},now.symbol,timeframe,3*seconds).age,null);
+  }
+});
+
+test('the summary and daily interval are reachable without changing the default study', () => {
+  const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
+    import.meta.url), 'utf8');
+  assert.match(html, /id="short-grid"/);
+  assert.match(html, /data-mode="short" aria-pressed="false"/);
+  assert.deepEqual([...html.matchAll(/data-tf="([^"]+)"/g)].map(m=>m[1]), ['1d','4h','1h','15m','5m']);
+  assert.equal(studyPane('short','macd'),'macd');
+});
+
+test('MACD remains selected across modes and the original defaults are unchanged', () => {
+  for (const mode of ['deep', 'classic', 'chan', 'momentum', 'important']) {
+    assert.equal(studyPane(mode), ['deep', 'classic'].includes(mode) ? 'off' : 'kdj');
+    for (const pane of ['macd', 'rsi', 'kdj', 'off']) assert.equal(studyPane(mode, pane), pane);
+  }
+});
+
+test('the panel defaults to important signals without a raw Chan or overlay switch', () => {
+  const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
+    import.meta.url), 'utf8');
+  assert.match(html, /data-mode="important" aria-pressed="true"/);
+  assert.doesNotMatch(html, /data-mode="(?:chan|momentum)"|originalLabels|data-stage="watch"/);
+  assert.match(html, /data-mode="deep" aria-pressed="false"/);
+  assert.match(html, /data-mode="classic" aria-pressed="false"/);
+});
+
+test('only confirmed pivots with divergence or a KDJ turn from the outer zone qualify', () => {
+  for (const [side, boundary, middle] of [['top', 70, 69.99], ['bottom', 30, 30.01]]) {
+    const s = { side, stage:'local', grade:'turn', pivot_time:0, time:2 * interval,
+      closed_at:3 * interval, momentum:{turn:true, rsi_agrees:false} };
+    const data = {closed_through:s.closed_at, structure:[s],
+      oscillators:[[0,boundary],[interval,middle],[s.time,middle]]};
+    assert.deepEqual(modeAlerts(data,'important'), [s]);
+    for (const k of [middle, null, NaN]) {
+      const other = {...data,oscillators:[[0,k],[s.time,boundary]]};
+      assert.deepEqual(modeAlerts(other,'important'), []);
+    }
+    assert.deepEqual(modeAlerts({...data,oscillators:[]},'important'), []);
+    assert.deepEqual(modeAlerts({...data,structure:[{...s,momentum:{turn:false}}]},'important'), []);
+    const strong = {...s,grade:'strong',momentum:{turn:false, rsi_agrees:false}};
+    assert.deepEqual(modeAlerts({...data,structure:[strong],oscillators:[[0,middle]]},'important'), [strong]);
+    assert.deepEqual(modeAlerts({...data,structure:[{...strong,stage:'watch'}]},'important'), []);
+    assert.deepEqual(modeAlerts({...data,closed_through:s.time},'important'), []);
+    assert.deepEqual(modeAlerts({...data,structure:[{...strong,pivot_time:s.time}]},'important'), []);
+  }
+});
+
+test('one alert per extreme, with a separate trend, stays fixed as later data arrives', () => {
+  const early = {...bottom,stage:'watch',grade:'turn',pivot_time:0,momentum:{turn:true}};
+  const point = {...early,stage:'local',time:interval,closed_at:2*interval,grade:'strong'};
+  const duplicate = {...point,time:2*interval,closed_at:3*interval};
+  const trend = {...point,stage:'trend',grade:'trend',time:3*interval,closed_at:4*interval};
+  const next = {...point,pivot_time:4*interval,time:5*interval,closed_at:6*interval,extreme:80};
+  const data = {structure:[early,point,duplicate,trend,next],closed_through:6*interval,
+    oscillators:[[0,22],[4*interval,25]],breaches:{0:{price:80,time:4*interval}}};
+  const before = structuredClone(data);
+  const shown = [point,trend,next];
+  assert.deepEqual(modeAlerts(data,'important'), shown);
+  assert.deepEqual(chartSignals(data,'important','all','all',true), shown);
+  assert.deepEqual(filterSignals(data,'important','local','bottom'), [point,next]);
+  assert.deepEqual(filterSignals(data,'important','turn','bottom'), [point,next]);
+  assert.deepEqual(filterSignals(data,'important','trend','all'), [trend]);
+  assert.deepEqual(filterSignals(data,'important','all','top'), []);
+  assert.equal(heading(trend),'上涨中');
+  for (let i=1; i<=6; i++) {
+    const end = i*interval;
+    const prefix = {...data, closed_through:end, breaches:{},
+      structure:data.structure.filter(s=>s.closed_at<=end), oscillators:data.oscillators.filter(([t])=>t<end)};
+    assert.deepEqual(modeAlerts(prefix,'important'),shown.filter(s=>s.closed_at<=end));
+  }
+  assert.deepEqual(data,before);
+});
+
+test('important mode delivers at the actual close only, across all four intervals', () => {
+  for (const [timeframe, seconds] of [['4h',14400],['1h',3600],['15m',900],['5m',300]]) {
+    const start = {symbol:'SKHYNIXUSDT',timeframe,seconds,closed_through:0,structure:[]};
+    const watch = {...top,pivot_time:0,stage:'watch',grade:'turn',momentum:{turn:true},closed_at:seconds};
+    const first = {...start,closed_through:seconds,structure:[watch],oscillators:[[0,72]]};
+    const local = {...watch,stage:'local',time:seconds,closed_at:2*seconds};
+    const last = {...first,closed_through:2*seconds,structure:[watch,local],preview:{time:2*seconds}};
+    assert.equal(freshAlert(start,first,'important'),null);
+    assert.equal(pendingAlert(last,'important'),null);
+    assert.equal(freshAlert(first,last,'important'),local);
+    assert.equal(freshAlert(first,{...last,oscillators:[[0,51]]},'important'),null);
+    assert.equal(freshAlert(last,last,'important'),null);
+    assert.equal(freshAlert(null,last,'important'),null);
+    assert.equal(freshAlert({...first,symbol:'ETHUSDT'},last,'important'),null);
+    assert.equal(freshAlert({...first,timeframe:'other'},last,'important'),null);
+  }
+});
+
+test('MACD lines and signed bars share timestamps, including zero and gaps', () => {
+  const rows = new Map([[0,[1,0.75,0.25]], [300,[1,1,0]], [1500,[-0.6,-0.2,-0.4]]]);
+  assert.deepEqual(studyPoints(rows, 0).map(p => p.value), [1,1,-0.6]);
+  assert.deepEqual(studyPoints(rows, 1).map(p => p.value), [0.75,1,-0.2]);
+  const histogram = studyPoints(rows, 2, true);
+  assert.deepEqual(histogram.map(p => [p.time,p.value]), [[0,0.25],[300,0],[1500,-0.4]]);
+  assert.equal(new Set(histogram.map(p => p.color)).size, 3);
+  for (const p of histogram) assert.ok(p.color.startsWith(macdColor(p.value)));
+  assert.deepEqual(studyPoints(new Map(), 2, true), []);
+});
+
+test('highs and lows keep their labels and colors even with retrospective data', () => {
+  for (const [side, point, direction] of [['top', '顶', '下跌中'], ['bottom', '底', '上涨中']]) {
+    assert.equal(chartLabel({side, stage:'watch', grade:'turn'}), point);
+    assert.equal(chartLabel({side, stage:'local', grade:'strong'}), point + ' ★');
+    assert.equal(chartLabel({side, stage:'local', breach:{}}), point);
+    assert.equal(tone({side, stage:'local', breach:{}}), side);
+    assert.equal(chartLabel({side, stage:'trend', breach:{}}), direction);
+    assert.equal(heading({side, stage:'trend'}), direction);
+    assert.match(pattern({side, stage:'watch'}), /12 根新[高低]/);
+    assert.match(pattern({side, stage:'local', delay_bars:1}), /分型确认/);
+  }
+  assert.equal(chartLabel(top), '顶');
+  assert.equal(chartLabel({...bottom, pending:true}), '底 · 未收盘');
+});
+
+test('live direction compares the current quote with its own open, never a wick or a past pivot', () => {
+  const quote = {open:100, low:50, high:150, close:102};
+  assert.deepEqual(liveMove(quote), {text:'本根上涨中 +2.00%', tone:'bottom'});
+  assert.deepEqual(liveMove({...quote, close:99}), {text:'本根下跌中 -1.00%', tone:'top'});
+  assert.deepEqual(liveMove({...quote, close:100}), {text:'本根 0.00%', tone:''});
+  assert.equal(liveMove({...quote, close:99.999}).text, '本根下跌中 不足 0.01%');
+  assert.equal(liveMove({...quote, close:100.001}).text, '本根上涨中 不足 0.01%');
+  assert.equal(liveMove({...quote, open:103}).text, '本根下跌中 -0.97%');
+});
+
+test('simultaneous high confirmation and new low have distinct prices and retain the close', () => {
+  const high = {...top, stage:'local', price:1538.77, extreme:1583.46};
+  const low = {...bottom, stage:'watch', price:1538.77, extreme:1513.26};
+  assert.deepEqual([labelPrice(high), labelPrice(low)], [1583.46, 1513.26]);
+  assert.equal(labelPrice({...high, stage:'trend'}), 1538.77);
+  assert.equal(labelPrice({...low, pending:true}), 1538.77);
+  assert.equal(labelPrice({...top, price:100}), 112);
+  assert.equal(high.price, low.price);
+});
+
+test('reference overlay expands the chart alone and respects direction and stage', () => {
+  const watch = {...top, stage:'watch', pivot_time:0, momentum:{turn:false}};
+  const local = {...bottom, stage:'local', grade:'turn', pivot_time:interval, momentum:{turn:true}};
+  const data = {structure:[watch, local], breaches:{0:{time:interval, price:113}}};
+  const both = chartSignals(data, 'momentum', 'all', 'all', true);
+  assert.equal(both.length, 2);
+  assert.equal(both[0].referenceOnly, true);
+  assert.equal(both[0].breach, undefined);
+  assert.equal(both[1].referenceOnly, undefined);
+  assert.equal(chartSignals(data, 'momentum', 'all', 'all', false).length, 1);
+  assert.equal(chartSignals(data, 'momentum', 'watch', 'bottom', true).length, 0);
+  assert.equal(chartSignals(data, 'momentum', 'watch', 'top', true).length, 1);
+  assert.equal(chartSignals(data, 'chan', 'all', 'all', false).length, 2);
+  assert.deepEqual(modeAlerts(data, 'momentum'), [local]);
+  assert.equal(watch.referenceOnly, undefined);
+});
+
+test('small labels stack without hiding an earlier high beside its confirmed fractal', () => {
+  let overlay;
+  const axis = {getVisibleLogicalRange: () => ({from:0, to:24}), timeToCoordinate: t => 96 + t * 16};
+  const series = {
+    priceToCoordinate: p => 200 - p,
+    attachPrimitive: value => { overlay = value; value.attached({requestUpdate(){}}); },
+  };
+  const draw = alertOverlay({timeScale: () => axis}, series, String);
+  const early = {...top, time:0, pivot_time:0, stage:'watch', breach:{time:2}};
+  const later = {...early, time:1, stage:'local', grade:'turn', price:108};
+  draw([{time:0, high:112}, {time:1, high:110}], [early, later], keyOf(later));
+  const labels = [];
+  const context = {
+    beginPath(){}, moveTo(){}, lineTo(){}, stroke(){}, arc(){}, fill(){}, rect(){}, closePath(){},
+    roundRect(){}, measureText: text => ({width:text.length * 10}),
+    fillText: (text,x,y) => labels.push({text,x,y}),
+  };
+  overlay.paneViews()[0].renderer().draw({
+    useMediaCoordinateSpace: run => run({context,mediaSize:{width:384,height:260}}),
+  });
+  assert.match(context.font, /11px/);
+  assert.equal(labels.length, 2);
+  assert.equal(labels[0].text, '顶  112');
+  assert.equal(labels[1].text, '顶');
+  assert.ok(Math.abs(labels[0].y - labels[1].y) >= 20);
+});
+
+test('momentum mode filters alerts at the close without changing the raw stage or replaying', () => {
+  const watch = { ...top, stage: 'watch', grade: 'watch', momentum: { turn: false } };
+  const previous = { symbol: 'ETHUSDT', timeframe: '4h', closed_through: 0 };
+  const data = { ...previous, closed_through: interval, structure: [watch], preview: {time: interval} };
+  assert.equal(pendingAlert(data, 'momentum'), null);
+  assert.equal(freshAlert(previous, data, 'momentum'), null);
+  assert.equal(freshAlert(previous, data, 'chan'), watch);
+  for (const signal of [
+    { ...watch, grade: 'turn', momentum: { turn: true, rsi_agrees: false } },
+    { ...watch, stage: 'local', grade: 'strong' },
+    { ...watch, stage: 'trend', grade: 'trend' },
+  ]) {
+    const now = { ...data, structure: [signal] };
+    assert.equal(freshAlert(previous, now, 'momentum'), signal);
+    assert.equal(freshAlert(now, now, 'momentum'), null);
+    assert.equal(freshAlert(null, now, 'momentum'), null);
+  }
+});
+
+test('same pivot keeps both timestamps and overlapping filters without retrospective changes', () => {
+  const m = {turn: true, rsi_agrees: true, cross: true, before: [40, 42, 36, 48], now: [46, 44, 50, 52]};
+  const watch = { ...bottom, stage: 'watch', grade: 'turn', pivot_time: 0, momentum: m };
+  const strong = { ...watch, stage: 'local', grade: 'strong', time: interval, closed_at: interval * 2 };
+  const data = { structure: [watch, strong], breaches: {0: {time: 2 * interval, price: 87}} };
+  const both = filterSignals(data, 'momentum', 'all', 'bottom');
+  assert.equal(both.length, 2);
+  assert.equal(filterSignals(data, 'momentum', 'turn', 'bottom').length, 2);
+  assert.equal(filterSignals(data, 'momentum', 'strong', 'bottom').length, 1);
+  assert.equal(filterSignals(data, 'chan', 'local', 'bottom').length, 1);
+  assert.deepEqual(filterSignals(data, 'chan', 'all', 'all'), [watch, strong]);
+  assert.equal(filterSignals(data, 'chan', 'all', 'top').length, 0);
+  assert.equal(tone(both[0]), 'turn');
+  assert.equal(tone(watch), 'turn');
+  assert.equal(heading(strong), '底');
+  assert.equal(heading({...strong, side:'top'}), '顶');
+  assert.equal(heading(watch), '底');
+  assert.equal(heading({...watch, side:'top'}), '顶');
+  assert.match(momentumNote(watch), /金叉.*RSI 48.0 → 52.0 同向/);
+  assert.deepEqual([...prominentKeys(both)], [keyOf(strong)]);
+  assert.deepEqual([...prominentKeys(both, keyOf(watch))], [keyOf(watch)]);
+  assert.equal(watch.breach, undefined);
+  assert.equal(strong.breach, undefined);
+});
+
+test('structure mode isolates timeframes, pending signals, history and boundary polls', () => {
+  for (const [timeframe, seconds] of [['5m', 300], ['15m', 900], ['1h', 3600], ['4h', 14400]]) {
+    const s = { ...bottom, stage: 'local', closed_at: seconds, price: 100 };
+    const now = { symbol: 'ETHUSDT', timeframe, seconds, closed_through: seconds, as_of: 2 * seconds - 2,
+      preview: {time: seconds, deep: true}, alerts: [top], structure: [s] };
+    const before = { ...now, closed_through: 0 };
+    assert.equal(pendingAlert(now, 'chan'), null);
+    assert.equal(freshAlert(before, now, 'chan'), s);
+    assert.equal(freshAlert({...before, timeframe: 'other'}, now, 'chan'), null);
+    assert.equal(freshAlert(now, now, 'chan'), null);
+    assert.deepEqual(modeAlerts(now, 'chan'), [s]);
+    assert.equal(pollDelay(now), 3000);
+    assert.ok(views[timeframe].every(([count]) => count < 483));
+    const candles = [100,101,102,103,104,105,106].map((close,i)=>({time: i * seconds, close, low:94, high:111}));
+    assert.equal(review(s,candles,6 * seconds).change, null);
+    assert.equal(summarize([s],candles,7 * seconds).directional,1);
+  }
+  assert.equal(duration(300*6), '30 分钟');
+  assert.equal(duration(900*6), '90 分钟');
+  assert.equal(duration(14400*3), '12 小时');
+});
+
+test('coincident stages keep different selection keys and unambiguous directions', () => {
+  const a = {...bottom, stage: 'watch'};
+  const b = {...bottom, stage: 'local'};
+  const c = {...top, stage: 'trend'};
+  assert.equal(new Set([a,b,c].map(keyOf)).size,3);
+  assert.deepEqual([a,b,c].map(heading), ['底','底','下跌中']);
+});
+
+test('divergence guides use actual extremes, never the later confirmation price or time', () => {
+  const signal = { ...top, time: interval * 6, pivot_time: interval * 4, price: 108,
+    comparison: {time: interval, price: 110, previous_k: 80, pivot_k: 70, divergence: true} };
+  assert.deepEqual(divergencePoints(signal), {
+    price: [{time: interval, value: 110}, {time: 4 * interval, value: 112}],
+    k: [{time: interval, value: 80}, {time: 4 * interval, value: 70}],
+  });
+  signal.comparison.divergence = false;
+  assert.deepEqual(divergencePoints(signal), { price: [], k: [] });
+  assert.deepEqual(divergencePoints(undefined), { price: [], k: [] });
+});
+
+test('follow-up statistics never skip across missing or empty candles', () => {
+  const history = bars(100, 100, 100, 100, 100, 100, 99, 98);
+  const signal = { ...top, price: 100 };
+  assert.deepEqual(review(signal, history.filter((_, i) => i !== 2), 8 * interval),
+    { intact: null, change: null });
+  history[4].volume = 0;
+  assert.deepEqual(review(signal, history, 8 * interval), { intact: true, change: null });
+});
+
+test('paper config picker rejects other origins, destinations, live files and missing parents', () => {
+  const origin = 'http://127.0.0.1:8087';
+  const baseName = 'config-futures-dryrun.json';
+  const api = { enabled: true, listen_ip_address: '127.0.0.1', listen_port: 8087 };
+  const base = { dry_run: true, api_server: { ...api, listen_port: 8082, username: 'u', password: 'p' } };
+  const paper = { dry_run: true, strategy: 'Swing4hPaper', add_config_files: [baseName], api_server: api };
+  const configs = new Map([[baseName, base], ['config-swing4h-dryrun.json', paper]]);
+  assert.deepEqual(paperLogin(configs, origin, origin), { name: 'Swing 4H Paper', username: 'u', password: 'p' });
+  assert.equal(paperLogin(configs, origin, 'http://127.0.0.1:8082'), null);
+  assert.equal(paperLogin(configs, 'https://example.org', 'https://example.org'), null);
+  for (const [obj, key, value] of [[api, 'listen_port', 8081], [api, 'listen_ip_address', '0.0.0.0'],
+    [paper, 'dry_run', false], [base, 'dry_run', false], [paper, 'strategy', 'Other'],
+    [paper, 'add_config_files', ['other.json']], [base.api_server, 'password', '']]) {
+    const original = obj[key];
+    obj[key] = value;
+    assert.equal(paperLogin(configs, origin, origin), null);
+    obj[key] = original;
+  }
+  configs.delete(baseName);
+  assert.equal(paperLogin(configs, origin, origin), null);
+});
+
+test('a changing open bar is display only, then alerts once on the actual close', () => {
+  const preview = { time: interval, side: 'bottom', deep: false, price: 101 };
+  const data = { symbol: 'ETHUSDT', closed_through: interval, alerts: [top], preview };
+  assert.equal(pendingAlert(data, 'deep'), null);
+  assert.deepEqual(pendingAlert(data, 'classic'), { ...preview, pending: true });
+  assert.equal(pendingAlert({ ...data, closed_through: 2 * interval }, 'classic'), null);
+  assert.equal(pendingAlert({ ...data, preview: null }, 'classic'), null);
+  const updated = { ...data, preview: { ...preview, deep: true } };
+  assert.equal(pendingAlert(updated, 'deep').pending, true);
+  assert.equal(freshAlert(data, updated, 'deep'), null);
+  assert.deepEqual(modeAlerts(updated, 'classic'), [top]);
+  assert.deepEqual(modeAlerts(updated, 'deep'), []);
+  const signal = { ...updated.preview, closed_at: 2 * interval };
+  const closed = { ...data, alerts: [top, signal], preview: null, closed_through: 2 * interval };
+  assert.equal(freshAlert(updated, closed, 'deep'), signal);
+  assert.equal(freshAlert(closed, closed, 'deep'), null);
+});
+
+test('refresh every 15 seconds and just after the next boundary', () => {
+  assert.equal(pollDelay(null), 15000);
+  assert.equal(pollDelay({ closed_through: 0, as_of: 42 }), 15000);
+  assert.equal(pollDelay({ closed_through: 0, as_of: interval - 2 }), 3000);
+  assert.equal(pollDelay({ closed_through: 0, as_of: interval }), 1000);
+});
+
+test('only the selected FreqUI session on this server can be reused', () => {
+  const origin = 'http://127.0.0.1:8080';
+  const host = { localStorage: { getItem: key => settings[key] } };
+  const settings = { ftSelectedBot: 'active' };
+  const setup = apiUrl => {
+    settings.ftAuthLoginInfo = JSON.stringify({
+      active: { apiUrl, accessToken: 'a', refreshToken: 'r' },
+      other: { apiUrl: origin, accessToken: 'other' },
+    });
+    return localLogin(host, origin);
+  };
+  for (const url of [origin, origin + '/api/v1/', '', null]) {
+    assert.deepEqual(setup(url), { id: 'active', access: 'a', refresh: 'r' });
+  }
+  for (const url of ['https://external.test', '//external.test', origin + '/bot', origin + '?x',
+    'http://127.0.0.1:8082', 'http://name@127.0.0.1:8080', undefined]) {
+    assert.equal(setup(url), null);
+  }
+  settings.ftSelectedBot = 'missing';
+  assert.equal(setup(origin), null);
+  settings.ftAuthLoginInfo = '{';
+  assert.equal(localLogin(host, origin), null);
+  assert.equal(localLogin({ get localStorage() { throw Error('blocked'); } }, origin), null);
+});
+
+test('a new close alerts exactly once and initial loading never replays history', () => {
+  const current = { symbol: 'ETHUSDT', closed_through: interval, alerts: [top] };
+  const before = { ...current, closed_through: 0, alerts: [] };
+  assert.equal(freshAlert(null, current), null);
+  assert.equal(freshAlert(before, current), top);
+  assert.equal(freshAlert(current, current), null);
+  assert.equal(freshAlert({ ...before, symbol: 'BTCUSDT' }, current), null);
+  assert.equal(freshAlert(before, { ...current, closed_through: interval * 2 }), null);
+  assert.equal(freshAlert(before, { ...current, alerts: [] }), null);
+});
+
+test('deep mode filters both history and delivery without replaying a switch', () => {
+  const early = { ...top, deep: true };
+  const latest = { ...bottom, time: interval, closed_at: 2 * interval, deep: false };
+  const before = { symbol: 'ETHUSDT', closed_through: interval, alerts: [early] };
+  const now = { ...before, closed_through: 2 * interval, alerts: [early, latest] };
+  assert.deepEqual(modeAlerts(now, 'deep'), [early]);
+  assert.deepEqual(modeAlerts(now, 'classic'), [early, latest]);
+  assert.equal(freshAlert(before, now, 'deep'), null);
+  assert.equal(freshAlert(before, now, 'classic'), latest);
+  assert.equal(freshAlert(now, now, 'classic'), null);
+  const deep = { ...latest, deep: true };
+  assert.equal(freshAlert(before, { ...now, alerts: [early, deep] }, 'deep'), deep);
+});
+
+test('summary uses completed horizons, counts ties as misses and evaluates both directions', () => {
+  const history = bars(100, 100, 100, 100, 100, 100, 99, 101, 100, 200);
+  history[1].high = 113;
+  const signals = [top, bottom, top, bottom].map((s, i) =>
+    ({ ...s, time: i * interval, price: 100 }));
+  assert.deepEqual(summarize(signals, history, 9 * interval),
+    { total: 3, intact: 2, directional: 2 });
+  assert.deepEqual(summarize(signals, history, 6 * interval),
+    { total: 0, intact: 0, directional: 0 });
+});
+
+test('follow-up ignores open candles, stops after three closes and reports first breach', () => {
+  assert.equal(followUp(top, bars(100, 89), interval).state, 'waiting');
+  assert.equal(followUp(top, bars(100, 89, 113), interval * 3).state, 'followed');
+  assert.equal(followUp(top, bars(100, 113, 89), interval * 3).state, 'invalid');
+  assert.equal(followUp(bottom, bars(100, 110, 88, 111), interval * 4).state, 'followed');
+  assert.equal(followUp(bottom, bars(100, 87, 111), interval * 3).state, 'invalid');
+  assert.equal(followUp(top, bars(100, 90, 112, 91, 89), interval * 5).state, 'expired');
+});
+
+test('retrospective checks count wick breaks but only publish completed horizons', () => {
+  const history = bars(100, 100, 100, 100, 100, 100, 125);
+  history[2].high = 113;
+  const signal = { ...top, price: 100 };
+  assert.deepEqual(review(signal, history, 2 * interval), { intact: null, change: null });
+  assert.deepEqual(review(signal, history, 4 * interval), { intact: false, change: null });
+  assert.deepEqual(review(signal, history, 7 * interval), { intact: false, change: 25 });
+  assert.equal(review(bottom, history, 7 * interval).intact, true);
+});

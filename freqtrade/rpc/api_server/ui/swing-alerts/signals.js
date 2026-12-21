@@ -1,0 +1,589 @@
+// The source alert never changes. Only this separate follow-up can use later closed bars.
+export function followUp(signal, bars, closedThrough) {
+  const index = bars.findIndex(b => b.time === signal.time);
+  const origin = bars[index];
+  const top = signal.side === 'top';
+  const level = top ? origin.low : origin.high;
+  const later = bars.slice(index + 1, index + 4).filter(b => b.time < closedThrough);
+  for (const b of later) {
+    if (top ? b.close > signal.extreme : b.close < signal.extreme) {
+      return { state: 'invalid', level, at: b.time + (signal.closed_at - signal.time) };
+    }
+    if (top ? b.close < level : b.close > level) {
+      return { state: 'followed', level, at: b.time + (signal.closed_at - signal.time) };
+    }
+  }
+  return { state: later.length === 3 ? 'expired' : 'waiting', level };
+}
+
+export function review(signal, bars, closedThrough) {
+  const next = [];
+  const step = signal.closed_at - signal.time;
+  for (const bar of bars) {
+    if (bar.time <= signal.time) continue;
+    if (bar.time >= closedThrough || bar.volume === 0 ||
+        (step > 0 && bar.time !== signal.time + (next.length + 1) * step)) break;
+    next.push(bar);
+    if (next.length === 6) break;
+  }
+  const intact = next.length < 3 ? null : next.slice(0, 3).every(b =>
+    signal.side === 'top' ? b.high <= signal.extreme : b.low >= signal.extreme);
+  const change = next.length < 6 ? null : (next[5].close / signal.price - 1) * 100;
+  return { intact, change };
+}
+
+export const directionMatches = (signal, change) =>
+  signal.side === 'top' ? change < 0 : change > 0;
+
+// Run the same causal scan in the viewer and in scripts/check_swing_bands.mjs.
+// The plotted band uses the current quote. Risk levels use only earlier closes
+// and this candle's opening price, so they cannot drift with an intrabar spike.
+const BAND_LENGTH = 20;
+const EXTREME_LOOKBACK = 24;
+const RANGE_LENGTH = 12;
+const QUIET = 3;
+
+function bandAt(bars, end) {
+  const first = end - BAND_LENGTH + 1;
+  let mid = 0, squared = 0;
+  // Accumulate deviations so even a constant fractional quote has zero width.
+  const base = bars[first].close;
+  for (let j = first; j <= end; j++) mid += bars[j].close - base;
+  mid = base + mid / BAND_LENGTH;
+  for (let j = first; j <= end; j++) squared += (bars[j].close - mid) ** 2;
+  const width = 2 * Math.sqrt(squared / BAND_LENGTH);
+  return { upper: mid + width, mid, lower: mid - width };
+}
+
+function bandLevels(bars, i, previous) {
+  let high = -Infinity, low = Infinity, sum = 0;
+  for (let j = i - EXTREME_LOOKBACK; j < i; j++) {
+    high = Math.max(high, bars[j].high);
+    low = Math.min(low, bars[j].low);
+    if (j >= i - RANGE_LENGTH) sum += bars[j].high - bars[j].low;
+  }
+  const unit = sum / RANGE_LENGTH;
+  if (!(unit > 0 && previous.upper > previous.lower)) return null;
+  return {
+    unit, upper: previous.upper, lower: previous.lower, high, low,
+    top: Math.max(high, previous.upper, bars[i].open + 0.5 * unit),
+    bottom: Math.min(low, previous.lower, bars[i].open - 0.5 * unit),
+  };
+}
+
+function bandTurn(setup, bar, band, seconds) {
+  const top = setup.side === 'top', sign = top ? 1 : -1;
+  const delay = (bar.time - setup.time) / seconds;
+  const back = sign * (setup.extreme - bar.close);
+  const line = top ? band.upper : band.lower;
+  if (sign * (bar.close - line) >= 0 || back < 0.75 * setup.unit) return null;
+  if (delay === 0) {
+    if (back < 0.60 * setup.spread) return null;
+  } else if (delay !== 1 || sign * ((top ? bar.high : bar.low) - setup.extreme) > 0 ||
+      back < 0.5 * setup.spread || sign * (bar.close - setup.price) >= 0) return null;
+  return {
+    ...setup, stage: 'band', time: bar.time, closed_at: bar.time + seconds,
+    price: bar.close, delay_bars: delay, band: line, recovery: back / setup.unit,
+  };
+}
+
+export function bollingerStudy(bars, closedThrough, seconds) {
+  const lines = new Map(), alerts = [], warnings = [], live = [];
+  let levels = null, run = 0, waiting = null;
+  let last = { top: -Infinity, bottom: -Infinity };
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (b.time > closedThrough) break;
+    const valid = b.volume > 0 && [b.open, b.high, b.low, b.close, b.volume].every(Number.isFinite)
+      && b.low > 0 && b.high >= Math.max(b.open, b.close) && b.low <= Math.min(b.open, b.close);
+    if (!valid || b.time - bars[i - 1]?.time !== seconds) {
+      run = 0;
+      waiting = null;
+      last = { top: -Infinity, bottom: -Infinity };
+    }
+    if (!valid || ++run < BAND_LENGTH) continue;
+    const band = bandAt(bars, i);
+    lines.set(b.time, band);
+    if (run <= EXTREME_LOOKBACK) continue;
+    const frame = bandLevels(bars, i, lines.get(b.time - seconds));
+    const open = b.time === closedThrough;
+    if (open && run <= EXTREME_LOOKBACK + QUIET) continue;
+    if (open && frame) levels = { ...frame, quiet: {} };
+    const spread = b.high - b.low;
+    const large = frame && spread >= 1.5 * frame.unit;
+    const upper = large && b.high >= frame.top && b.high > frame.high;
+    const lower = large && b.low <= frame.bottom && b.low < frame.low;
+    const twoSided = upper && lower;
+    if (!open && waiting && !twoSided) {
+      const next = bandTurn(waiting, b, band, seconds);
+      if (next) alerts.push(next);
+    }
+    waiting = null;
+    if (!frame) continue;
+    for (const side of ['top', 'bottom']) {
+      const top = side === 'top', quiet = Math.max(0, QUIET + 1 - (i - last[side]));
+      if (open) levels.quiet[side] = quiet;
+      if (!(top ? upper : lower)) continue;
+      last[side] = i;
+      const extreme = top ? b.high : b.low;
+      const wick = top ? extreme - Math.max(b.open, b.close) : Math.min(b.open, b.close) - extreme;
+      const event = {
+        stage: 'risk', side, time: b.time, pivot_time: b.time, price: b.close,
+        level: frame[side], outer: top ? frame.upper : frame.lower, extreme, spread,
+        unit: frame.unit, wick, twoSided,
+      };
+      // A live observation carries no fabricated trigger time or closing price.
+      if (open) {
+        if (!quiet) live.push({ ...event, pending: true });
+        continue;
+      }
+      event.closed_at = b.time + seconds;
+      if (!quiet && run > EXTREME_LOOKBACK + QUIET) warnings.push(event);
+      // A trending market can touch a band many times. Only the notification is
+      // muted. A later, genuine rejection can still qualify as a new turn.
+      if (twoSided || wick < 0.5 * frame.unit) continue;
+      const now = bandTurn(event, b, band, seconds);
+      if (now) alerts.push(now);
+      else waiting = event;
+    }
+    if (open && levels) levels.twoSided = !!twoSided;
+  }
+  return { lines, levels, alerts, warnings, live };
+}
+
+export const pivotKey = s => s.side + '/' + s.pivot_time;
+
+export function freshBandRisks(previous, data, observed = new Map()) {
+  if (!previous || previous.symbol !== data.symbol || previous.timeframe !== data.timeframe ||
+      previous.closed_through > data.closed_through || data.as_of < previous.as_of ||
+      data.as_of - previous.as_of > 45) return [];
+  const seen = new Set((previous.boll?.live ?? []).map(keyOf));
+  return (data.boll?.live ?? []).filter(s => s.time === data.closed_through &&
+    !seen.has(keyOf(s)) && !observed.has(pivotKey(s)));
+}
+
+export function warningOutcome(s, data) {
+  const turn = data.boll.alerts.find(a => pivotKey(a) === pivotKey(s));
+  if (turn) return { turn, text: turn.delay_bars ? '次根确认' : '当根确认' };
+  const waiting = !s.twoSided && s.wick >= 0.5 * s.unit && data.closed_through < s.closed_at + data.seconds;
+  return { text: waiting ? '等待次根收盘' : '未确认顶底' };
+}
+
+// Use the same completed 24h sample for both columns, as in check_swing_alerts.py.
+export function summarize(alerts, bars, closedThrough) {
+  const result = { total: 0, intact: 0, directional: 0 };
+  for (const signal of alerts) {
+    const { intact, change } = review(signal, bars, closedThrough);
+    if (change == null) continue;
+    result.total++;
+    if (intact) result.intact++;
+    if (directionMatches(signal, change)) result.directional++;
+  }
+  return result;
+}
+
+// Only the first confirmed fractal can label a given high/low. Look up K at the
+// original extreme, not at the later confirmation or at the end of the chart.
+function importantAlerts(data) {
+  const pivotK = new Map((data.oscillators ?? []).map(([time, k]) => [time, k]));
+  const seen = new Set();
+  return (data.structure ?? []).filter(s => {
+    if (!(s.closed_at <= data.closed_through && s.pivot_time < s.time)) return false;
+    if (s.stage === 'trend') return true; // Separate break-and-retest, never another 顶/底.
+    if (s.stage !== 'local') return false;
+    const k = pivotK.get(s.pivot_time);
+    const outer = Number.isFinite(k) && (s.side === 'top' ? k >= 70 : k <= 30);
+    if (s.grade !== 'strong' && !(s.momentum?.turn && outer)) return false;
+    const key = pivotKey(s);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export function modeAlerts(data, mode) {
+  if (mode === 'boll') {
+    const trends = importantAlerts(data).filter(s => s.stage === 'trend');
+    return [...trends, ...(data.boll?.alerts ?? [])].sort((a, b) => a.time - b.time);
+  }
+  if (mode === 'short') return (data.top_shorts ?? []).filter(s =>
+    s.stage === 'short' && s.closed_at === s.time + data.seconds && s.closed_at <= data.closed_through);
+  if (mode === 'important') return importantAlerts(data);
+  if (mode === 'momentum') {
+    return (data.structure ?? []).filter(s =>
+      s.momentum?.turn || s.grade === 'strong' || s.stage === 'trend');
+  }
+  if (mode === 'chan') return data.structure ?? [];
+  return mode === 'deep' ? data.alerts.filter(s => s.deep) : data.alerts;
+}
+
+export function pendingAlert(data, mode) {
+  if (mode === 'short' || isStructure(mode)) return null;
+  const signal = data?.preview;
+  if (!signal || signal.time !== data.closed_through || (mode === 'deep' && !signal.deep)) return null;
+  return { ...signal, pending: true };
+}
+
+// Check again just after the next exchange candle opens, even between normal polls.
+export function pollDelay(data) {
+  if (!data) return 15000;
+  const seconds = data.closed_through + (data.seconds ?? 14400) - data.as_of;
+  return Math.min(15000, Math.max(1000, (seconds + 1) * 1000));
+}
+
+// A first visit, switching symbols or waking after a long gap must not replay old alerts.
+export function freshCloses(previous, data, mode = 'classic') {
+  if (!previous || previous.symbol !== data.symbol || previous.timeframe !== data.timeframe ||
+      previous.closed_through >= data.closed_through) return [];
+  return modeAlerts(data, mode).filter(s => s.closed_at === data.closed_through);
+}
+
+export function freshAlert(previous, data, mode = 'classic') {
+  return freshCloses(previous, data, mode).at(-1) ?? null;
+}
+
+export const isStructure = mode => mode === 'boll' || mode === 'important' || mode === 'chan' || mode === 'momentum';
+// Keep the original defaults until the user chooses a study. That choice follows the market.
+export const studyPane = (mode, choice) => choice ?? (isStructure(mode) || mode === 'short' ? 'kdj' : 'off');
+export const macdColor = value => value > 0 ? '#00866c' : value < 0 ? '#ce3652' : '#687b87';
+
+export function studyPoints(readings, index, histogram = false) {
+  return Array.from(readings, ([time, values]) => {
+    const value = values[index];
+    return histogram ? { time, value, color: macdColor(value) + 'b0' } : { time, value };
+  });
+}
+
+export const keyOf = s => s ? [s.time, s.side, s.stage ?? 'old', s.pivot_time ?? ''].join('/') : '';
+export const tone = s => s?.stage === 'risk' ? 'watch' : s?.stage === 'short' ? 'short' : s?.grade === 'turn' ? 'turn' :
+  ['watch', 'trend'].includes(s?.stage) ? s.stage : s?.side ?? '';
+export const icon = s => s.stage === 'risk' ? '◇' : s.grade === 'strong' ? '★' : s.grade === 'turn' ? '■' :
+  s.stage === 'watch' ? '●' : s.stage === 'trend' ? '◆' :
+  s.side === 'top' ? '▼' : '▲';
+export const heading = s => {
+  if (s.stage === 'short') return '顶空';
+  const top = s.side === 'top';
+  if (s.stage === 'risk') return top ? '顶预警' : '底预警';
+  if (s.stage === 'trend') return top ? '下跌中' : '上涨中';
+  return top ? '顶' : '底';
+};
+
+// A delayed fractal and a new opposite extreme can share a close but not a high/low.
+export const labelPrice = s => s.stage === 'risk' ? s.level :
+  ['short', 'trend'].includes(s.stage) || s.pending ? s.price : s.extreme;
+
+// Closed candles in each interval have different boundaries. An old signal must
+// never light up as new while another timeframe is refreshing.
+export function shortSummary(snapshot, symbol, tf, now) {
+  if (!snapshot || snapshot.symbol !== symbol || snapshot.timeframe !== tf ||
+      !(snapshot.seconds > 0) || !Array.isArray(snapshot.top_shorts) ||
+      snapshot.closed_through !== Math.floor(now / snapshot.seconds) * snapshot.seconds) return null;
+  const latest = modeAlerts(snapshot, 'short').at(-1);
+  return { latest, age: latest ? (snapshot.closed_through - latest.closed_at) / snapshot.seconds : null };
+}
+
+const regimes = { up: '上涨中', down: '下跌中', range: '震荡' };
+
+// Keep the full denominator visible even when the table only includes retained entries.
+export function regimeBreakdown(period, variant) {
+  return ['up', 'range', 'down', 'unknown'].flatMap(key => {
+    const group = period.regimes[key];
+    if (!group?.n && key === 'unknown') return [];
+    const excluded = variant === 'trend' && (key === 'up' || key === 'unknown');
+    const counts = group?.n ? group.down + ' / ' + group.n : '无样本';
+    return [(regimes[key] || '历史不足') + ' ' + counts + (excluded && group?.n ? '（跳过）' : '')];
+  });
+}
+
+export function researchRow(period, variant) {
+  const trades = period.returns[variant];
+  const reference = variant === 'trend' ?
+    ['range', 'down'].map(name => period.regimes[name]).filter(Boolean) :
+    [{ n: period.eligible, down: period.down }];
+  const count = reference.reduce((a, x) => a + x.n, 0);
+  const down = reference.reduce((a, x) => a + x.down, 0);
+  const money = v => trades.n ? (v > 0 ? '+' : '') + v.toFixed(2) : '—';
+  return [
+    count ? down + ' / ' + count : '—', String(trades.n),
+    !trades.n ? '—' : trades.n < 30 ? '样本少' : trades.win_pct.toFixed(1) + '%',
+    trades.n >= 30 && trades.payoff != null ? trades.payoff.toFixed(2) : '—',
+    money(trades.net), trades.n ? trades.drawdown.toFixed(2) : '—', money(trades.net_double_slip),
+  ];
+}
+
+export function factorText(research, signal) {
+  const ctx = research?.context?.[signal.time];
+  if (!ctx) return { label: '触发时环境未知', note: '有效历史不足 64 根或数据不完整', score: '' };
+  const status = {
+    insufficient: '训练样本不足', failed: '模型未通过验证', transfer: '该合约未训练模型',
+    passed: '验证期内的历史记录',
+  };
+  const valid = research.state === 'ok' && research.status === 'passed' &&
+    signal.closed_at >= research.cutoff && Number.isFinite(ctx.probability) &&
+    ctx.probability >= 0 && ctx.probability <= 1;
+  const kMove = !Number.isFinite(ctx.k_drop) ? '' : ' · K 值较前顶' +
+    (ctx.k_drop === 0 ? '持平' : (ctx.k_drop > 0 ? '下降 ' : '上升 ') + Math.abs(ctx.k_drop).toFixed(1));
+  return {
+    label: '触发时 · ' + regimes[ctx.regime],
+    note: '前顶 RSI ' + ctx.peak_rsi.toFixed(1) + kMove + ' · MACD 柱' + (ctx.macd_weakening ? '下降' : '未下降') +
+      ' · 量比 ' + ctx.volume_ratio.toFixed(2) + ' · ATR ' + ctx.atr_pct.toFixed(2) + '%',
+    score: valid ? '模型估计 6 根后下跌 ' + (ctx.probability * 100).toFixed(1) + '%' :
+      (status[research.status] || '无可用模型') + '，不显示预测',
+  };
+}
+
+// The live quote is scoped to this candle. It never relabels a previous signal.
+export function liveMove({ open, close }) {
+  const change = (close - open) / open * 100;
+  if (change === 0) return { text: '本根 0.00%', tone: '' };
+  const up = change > 0;
+  const amount = Math.abs(change) < 0.005 ? '不足 0.01%' :
+    (up ? '+' : '') + change.toFixed(2) + '%';
+  return { text: (up ? '本根上涨中 ' : '本根下跌中 ') + amount, tone: up ? 'bottom' : 'top' };
+}
+
+export const pattern = s => {
+  if (s.stage === 'risk') return s.twoSided ? '双向触及' : '盘中触及预警位';
+  if (s.stage === 'band') return '布林带 · ' + (s.delay_bars ? '次根收回' : '当根收回');
+  if (s.stage === 'short') return '第 ' + s.delay_bars + ' 根收盘跌破';
+  if (s.grade === 'strong') return '分型 · K 值背离';
+  const stage = s.stage === 'local' ? '分型确认' : s.side === 'top' ? '12 根新高' : '12 根新低';
+  if (s.grade === 'turn') return stage + (s.side === 'top' ? ' · K、J 下降' : ' · K、J 上升');
+  if (s.stage === 'watch') return stage + (s.ratio != null && s.ratio < 1 ? ' · 柱面积减小' : ' · 长影线');
+  if (s.stage === 'local') return '分型确认 · 等 ' + s.delay_bars + ' 根';
+  if (s.stage === 'trend') return '突破回试 · 小周期同向';
+  return s.pattern === 'turn' ? '次根反转' : s.side === 'top' ? '扫高回落' : '扫低收回';
+};
+
+// Only use information available at the time of the alert.
+export function filterSignals(data, mode, stage, side) {
+  if (!data) return [];
+  if (mode === 'short') return modeAlerts(data, mode);
+  if (mode === 'boll' && stage === 'risk') {
+    return (data.boll?.warnings ?? []).filter(s => side === 'all' || side === s.side);
+  }
+  const items = modeAlerts(data, mode).filter(s => side === 'all' || side === s.side);
+  if (!isStructure(mode)) return items;
+  return items.filter(s => {
+    if (stage === 'turn') return s.stage !== 'trend' && s.momentum?.turn;
+    if (stage === 'strong') return s.grade === 'strong';
+    return stage === 'all' || s.stage === stage;
+  });
+}
+
+// Extra reference labels belong to the chart only. Do not expand delivery or the statistics.
+export function chartSignals(data, mode, stage, side, overlay) {
+  if (mode !== 'momentum' || !overlay || !data) return filterSignals(data, mode, stage, side);
+  const notified = new Set(modeAlerts(data, mode).map(keyOf));
+  return filterSignals(data, 'chan', stage, side).map(s =>
+    notified.has(keyOf(s)) ? s : { ...s, referenceOnly: true });
+}
+
+export function chartLabel(s) {
+  return heading(s) + (s.pending ? ' · 未收盘' : s.grade === 'strong' ? ' ★' : '');
+}
+
+// Lay the selected or latest stage out first, but still label earlier stages at their own times.
+export function prominentKeys(alerts, active) {
+  const chosen = new Map();
+  for (const s of alerts) {
+    const key = s.pivot_time ?? keyOf(s);
+    if (!chosen.has(key) || chosen.get(key) !== active) chosen.set(key, keyOf(s));
+  }
+  return new Set(chosen.values());
+}
+
+export function momentumNote(s) {
+  const m = s.momentum;
+  if (!m) return '';
+  const top = s.side === 'top';
+  const state = m.turn ? (top ? 'K、J 同步下降' : 'K、J 同步上升') : 'KDJ 未满足拐头条件';
+  const kd = m.cross ? (top ? '死叉' : '金叉') : m.narrowing ? 'K、D 靠拢' :
+    m.widening ? (top ? '死叉后发散' : '金叉后发散') : '';
+  const change = (name, i) => name + ' ' + m.before[i].toFixed(1) + ' → ' + m.now[i].toFixed(1);
+  return [state, kd, change('K', 0), change('D', 1), change('J', 2),
+    change('RSI', 3) + (m.rsi_agrees ? ' 同向' : ' 未同步')].filter(Boolean).join('　');
+}
+
+// Draw the historical comparison only on inspection. Neither endpoint is an entry signal.
+export function divergencePoints(signal) {
+  const ref = signal?.comparison;
+  if (!ref?.divergence) return { price: [], k: [] };
+  const pair = (first, last) => [
+    { time: ref.time, value: first }, { time: signal.pivot_time, value: last },
+  ];
+  return { price: pair(ref.price, signal.extreme), k: pair(ref.previous_k, ref.pivot_k) };
+}
+export const duration = seconds => seconds % 3600 ? seconds / 60 + ' 分钟' : seconds / 3600 + ' 小时';
+export const views = {
+  '1d': [[30, '30 天'], [90, '90 天'], [365, '1 年']],
+  '4h': [[42, '7 天'], [126, '21 天'], [360, '60 天']],
+  '1h': [[48, '2 天'], [120, '5 天'], [336, '14 天']],
+  '15m': [[48, '12 小时'], [96, '1 天'], [384, '4 天']],
+  '5m': [[48, '4 小时'], [144, '12 小时'], [432, '36 小时']],
+};
+
+// Lightweight Charts redraws the primitive with the price series during pans and resizes.
+export function alertOverlay(chart, series, formatPrice) {
+  let items = [];
+  let points = [];
+  let selected;
+  let prominent;
+  let redraw;
+  const renderer = {
+    draw(target) {
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize: size }) => {
+        if (!items.length) return;
+        const axis = chart.timeScale();
+        const visible = axis.getVisibleLogicalRange();
+        if (!visible) return;
+        const space = size.width / Math.max(1, visible.to - visible.from);
+        const labels = [];
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '500 11px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
+        for (const signal of items) {
+          const x = axis.timeToCoordinate(signal.time);
+          if (x == null || x < 0 || x > size.width) continue;
+          const top = signal.side === 'top';
+          const dir = top ? -1 : 1;
+          const ink = signal.stage === 'short' ? '#7935b4' : signal.grade === 'turn' ? '#ad4c0c' :
+            ['watch', 'risk'].includes(signal.stage) ? '#a26706' : signal.stage === 'trend' ? '#235ec4' :
+            top ? '#c93151' : '#007c66';
+          const key = top ? 'high' : 'low';
+          const i = signal.index;
+          const y = series.priceToCoordinate(points[i][key]);
+          if (y == null) continue;
+          const focus = selected === keyOf(signal);
+          if (focus && signal.stage === 'short') {
+            const left = axis.timeToCoordinate(signal.setup_time);
+            const level = series.priceToCoordinate(signal.level);
+            if (left != null && level != null) {
+              ctx.strokeStyle = ink;
+              ctx.setLineDash([4, 3]);
+              ctx.beginPath();
+              ctx.moveTo(left, level);
+              ctx.lineTo(x + 1.5 * space, level);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+          }
+          if (focus && signal.zone) {
+            const [lo, hi] = signal.zone.map(v => series.priceToCoordinate(v));
+            const start = axis.timeToCoordinate(signal.pivot_time);
+            if (lo != null && hi != null && start != null) {
+              ctx.fillStyle = 'rgba(57,112,191,0.08)';
+              ctx.fillRect(start, hi, Math.max(3 * space, x - start + 2 * space), lo - hi);
+              const line = series.priceToCoordinate(signal.level);
+              if (line != null) {
+                ctx.strokeStyle = '#527dc2';
+                ctx.setLineDash([4, 4]);
+                ctx.beginPath();
+                ctx.moveTo(start, line);
+                ctx.lineTo(x + 3 * space, line);
+                ctx.stroke();
+                ctx.setLineDash([]);
+              }
+            }
+          }
+          ctx.fillStyle = ink;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          if (signal.grade === 'turn') {
+            ctx.rect(x - 3, y + dir * 7 - 3, 6, 6);
+          } else if (signal.stage === 'watch') {
+            ctx.arc(x, y + dir * 7, 3, 0, Math.PI * 2);
+          } else if (signal.stage === 'trend' || signal.stage === 'risk') {
+            ctx.moveTo(x, y + dir * 2);
+            ctx.lineTo(x - 6, y + dir * 9);
+            ctx.lineTo(x, y + dir * 16);
+            ctx.lineTo(x + 6, y + dir * 9);
+          } else {
+            ctx.moveTo(x, y + dir * 3);
+            ctx.lineTo(x - 5, y + dir * 12);
+            ctx.lineTo(x + 5, y + dir * 12);
+          }
+          ctx.closePath();
+          if (signal.pending || signal.referenceOnly || signal.stage === 'risk') {
+            ctx.strokeStyle = ink;
+            ctx.stroke();
+          } else ctx.fill();
+          const compact = chartLabel(signal);
+          const full = compact +
+            (focus && !signal.pending && space >= 1.5 ? '  ' + formatPrice(labelPrice(signal)) : '');
+          const options = full === compact ? [compact] : [full, compact];
+          let box;
+          // Put adjacent and same-pivot labels on separate rows, with a short horizontal
+          // offset as a fallback near the top of the pane. Keep the actual marker fixed.
+          for (const text of options) {
+            const w = Math.ceil(ctx.measureText(text).width) + 10;
+            if (w + 2 > size.width) continue;
+            const shifts = [0, -w / 2, w / 2];
+            if (signal.labelSide) shifts.unshift(signal.labelSide * (w / 2 + 7));
+            for (const shift of shifts) {
+              const left = Math.max(1, Math.min(x + shift - w / 2, size.width - w - 1));
+              const right = left + w;
+              const first = Math.max(0, i - Math.ceil((x - left) / space));
+              const last = Math.min(points.length - 1, i + Math.ceil((right - x) / space));
+              let edge = y;
+              for (let j = first; j <= last; j++) {
+                const p = series.priceToCoordinate(points[j][key]);
+                if (p != null) edge = top ? Math.min(edge, p) : Math.max(edge, p);
+              }
+              for (let row = 0; row < 4; row++) {
+                const cy = edge + dir * (23 + row * 21);
+                if (cy < 10 || cy + 9 > size.height * 0.86) break;
+                if (labels.some(b => b.left < right + 3 && b.right > left - 3 &&
+                    Math.abs(b.cy - cy) < 20)) continue;
+                box = { left, right, cy, w, text, focus, ink, signal };
+                break;
+              }
+              if (box) break;
+            }
+            if (box) break;
+          }
+          if (!box) continue;
+          labels.push(box);
+          ctx.strokeStyle = ink;
+          if (signal.labelSide || Math.abs(box.cy - y) > 27) {
+            ctx.beginPath();
+            ctx.moveTo(x, y + dir * 10);
+            ctx.lineTo(Math.max(box.left + 5, Math.min(x, box.right - 5)), box.cy - dir * 9);
+            ctx.stroke();
+          }
+        }
+        // Draw text last so a neighbouring connector cannot run through it.
+        for (const { left, cy, w, text, focus, ink, signal } of labels) {
+          ctx.beginPath();
+          ctx.roundRect(left, cy - 9, w, 18, 7);
+          ctx.fillStyle = focus ? ink : 'white';
+          ctx.fill();
+          ctx.strokeStyle = ink;
+          if (signal.pending || signal.referenceOnly) ctx.setLineDash([3, 2]);
+          ctx.stroke();
+          if (signal.pending || signal.referenceOnly) ctx.setLineDash([]);
+          ctx.fillStyle = focus ? 'white' : ink;
+          ctx.fillText(text, left + w / 2, cy + 0.5);
+        }
+      });
+    },
+  };
+  const view = { zOrder: () => 'top', renderer: () => renderer };
+  series.attachPrimitive({
+    attached: ({ requestUpdate }) => { redraw = requestUpdate; },
+    paneViews: () => [view],
+  });
+  return (bars, alerts, activeKey) => {
+    points = bars;
+    selected = activeKey;
+    prominent = prominentKeys(alerts, activeKey);
+    const positions = new Map(bars.map((b, i) => [b.time, i]));
+    items = alerts.map(s => ({ ...s, index: positions.get(s.time) }))
+      .filter(s => s.index != null)
+      .sort((a, b) => Number(keyOf(b) === activeKey) - Number(keyOf(a) === activeKey) ||
+        Number(!!a.referenceOnly) - Number(!!b.referenceOnly) ||
+        Number(prominent.has(keyOf(b))) - Number(prominent.has(keyOf(a))) ||
+        Number(a.stage === 'watch') - Number(b.stage === 'watch') || b.time - a.time);
+    redraw();
+  };
+}

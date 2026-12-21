@@ -1,0 +1,756 @@
+diff --git a/src/components/charts/CandleChart.vue b/src/components/charts/CandleChart.vue
+index bb9344b..59e709b 100644
+--- a/src/components/charts/CandleChart.vue
++++ b/src/components/charts/CandleChart.vue
+@@ -72,7 +72,8 @@ const isLabelLeft = computed(() => props.labelSide === 'left');
+ const MARGINLEFT = isLabelLeft.value ? '5.5%' : '1%';
+ const MARGINRIGHT = isLabelLeft.value ? '1%' : '5.5%';
+ const NAMEGAP = 55;
+-const SUBPLOTHEIGHT = 8; // Value in %
++const SUBPLOT_BOTTOM = 11; // Reserve space for the zoom slider.
++const SUBPLOT_GAP = 1; // Percent of chart height.
+ // minimal helpers for debugging
+ const showAxisLine = false;
+
+@@ -173,7 +174,12 @@ function updateChart(initial = false) {
+   const colShortExitData = columns.findIndex((el) => el === '_exit_short_signal_close');
+
+   const subplotCount =
+-    'subplots' in props.plotConfig ? Object.keys(props.plotConfig.subplots).length + 1 : 1;
++    'subplots' in props.plotConfig
++      ? Object.keys(props.plotConfig.subplots).filter((name) => name !== 'Volume').length + 1
++      : 1;
++  // Keep room for the price chart even when several indicators are enabled.
++  const subplotHeight = Math.min(13, 45 / subplotCount);
++  const subplotStep = subplotHeight + SUBPLOT_GAP;
+
+   if (Array.isArray(chartOptions.value?.dataZoom)) {
+     // Only set zoom once ...
+@@ -223,15 +229,15 @@ function updateChart(initial = false) {
+         left: MARGINLEFT,
+         right: MARGINRIGHT,
+         // Grid Layout from bottom to top
+-        bottom: `${subplotCount * SUBPLOTHEIGHT + 2}%`,
++        bottom: `${SUBPLOT_BOTTOM + subplotCount * subplotStep}%`,
+       },
+       {
+         // Volume
+         left: MARGINLEFT,
+         right: MARGINRIGHT,
+         // Grid Layout from bottom to top
+-        bottom: `${subplotCount * SUBPLOTHEIGHT}%`,
+-        height: `${SUBPLOTHEIGHT}%`,
++        bottom: `${SUBPLOT_BOTTOM + (subplotCount - 1) * subplotStep}%`,
++        height: `${subplotHeight}%`,
+       },
+     ],
+
+@@ -258,7 +264,10 @@ function updateChart(initial = false) {
+         xAxisIndex: 1,
+         yAxisIndex: 1,
+         itemStyle: {
+-          color: '#777777',
++          color: (params) => {
++            const candle = params.value as number[];
++            return candle[colClose]! >= candle[colOpen]! ? upColor : downColor;
++          },
+         },
+         large: true,
+         encode: {
+@@ -467,8 +476,9 @@ function updateChart(initial = false) {
+
+       // Subplots are added from bottom to top - only the "bottom-most" plot stays at the bottom.
+       // const currGridIdx = totalSubplots - plotIndex > 1 ? totalSubplots - plotIndex : plotIndex;
+-      const currGridIdx = plotIndex;
+-      if (Array.isArray(options.yAxis) && options.yAxis.length <= plotIndex) {
++      const volumePlot = key === 'Volume';
++      const currGridIdx = volumePlot ? 1 : plotIndex;
++      if (!volumePlot && Array.isArray(options.yAxis) && options.yAxis.length <= plotIndex) {
+         options.yAxis.push({
+           scale: true,
+           gridIndex: currGridIdx,
+@@ -476,8 +486,11 @@ function updateChart(initial = false) {
+           position: props.labelSide,
+           nameLocation: 'middle',
+           nameGap: NAMEGAP,
++          splitNumber: 3,
+           axisLabel: {
+             show: true,
++            showMinLabel: false,
++            showMaxLabel: false,
+             hideOverlap: true,
+             overflow: 'truncate',
+           },
+@@ -486,7 +499,7 @@ function updateChart(initial = false) {
+           splitLine: { show: false },
+         });
+       }
+-      if (Array.isArray(options.xAxis) && options.xAxis.length <= plotIndex) {
++      if (!volumePlot && Array.isArray(options.xAxis) && options.xAxis.length <= plotIndex) {
+         options.xAxis.push({
+           type: 'time',
+           gridIndex: currGridIdx,
+@@ -500,18 +513,18 @@ function updateChart(initial = false) {
+           splitNumber: 20,
+         });
+       }
+-      if (Array.isArray(chartOptions.value.dataZoom)) {
++      if (!volumePlot && Array.isArray(chartOptions.value.dataZoom)) {
+         // Must be set on the chartOptions object - options doesn't have dataZoom at this point
+         chartOptions.value.dataZoom.forEach((el) =>
+-          el.xAxisIndex && Array.isArray(el.xAxisIndex) ? el.xAxisIndex.push(plotIndex) : null,
++          el.xAxisIndex && Array.isArray(el.xAxisIndex) ? el.xAxisIndex.push(currGridIdx) : null,
+         );
+       }
+-      if (options.grid && Array.isArray(options.grid)) {
++      if (!volumePlot && options.grid && Array.isArray(options.grid)) {
+         options.grid.push({
+           left: MARGINLEFT,
+           right: MARGINRIGHT,
+-          bottom: `${(subplotCount - plotIndex + 1) * SUBPLOTHEIGHT}%`,
+-          height: `${SUBPLOTHEIGHT}%`,
++          bottom: `${SUBPLOT_BOTTOM + (subplotCount - plotIndex) * subplotStep}%`,
++          height: `${subplotHeight}%`,
+         });
+       }
+       Object.entries(value).forEach(([sk, sv]) => {
+@@ -520,7 +533,7 @@ function updateChart(initial = false) {
+         if (col > 0) {
+           addLegend(sk);
+           if (options.series && Array.isArray(options.series)) {
+-            options.series.push(generateCandleSeries(colDate, col, sk, sv, plotIndex));
++            options.series.push(generateCandleSeries(colDate, col, sk, sv, currGridIdx));
+             if (sv.fill_to) {
+               // Assign
+               const fillColKey = `${sk}-${sv.fill_to}`;
+@@ -534,7 +547,7 @@ function updateChart(initial = false) {
+                 fillCol,
+                 sk,
+                 fillValue,
+-                plotIndex,
++                currGridIdx,
+               );
+               const currentSeries = options.series[options.series.length - 1];
+               if (currentSeries) {
+@@ -549,7 +562,7 @@ function updateChart(initial = false) {
+         }
+       });
+
+-      plotIndex += 1;
++      if (!volumePlot) plotIndex += 1;
+     });
+   }
+   // END Subplots
+@@ -558,16 +571,6 @@ function updateChart(initial = false) {
+   //   options.xAxis[options.xAxis.length - 1].axisLabel.show = true;
+   //   options.xAxis[options.xAxis.length - 1].axisTick.show = true;
+   // }
+-  if (Array.isArray(options.grid)) {
+-    // Last subplot is bottom
+-    const localGrid = options.grid[options.grid.length - 1];
+-    if (localGrid) {
+-      // Last subplot is bottom
+-      localGrid.bottom = '50px';
+-      delete localGrid.top;
+-    }
+-  }
+-
+   const nameTrades = 'Trades';
+   // Insert trades into legend, after the default columns
+   addLegend(nameTrades, 4);
+diff --git a/src/components/charts/CandleChartContainer.vue b/src/components/charts/CandleChartContainer.vue
+index 4c34e1b..c8cfb42 100644
+--- a/src/components/charts/CandleChartContainer.vue
++++ b/src/components/charts/CandleChartContainer.vue
+@@ -1,5 +1,7 @@
+ <script setup lang="ts">
+ import type { ChartSliderPosition, PairHistory, Trade } from '@/types';
++import type { PlotConfig } from '@/types';
++import { BINANCE_FUTURES_PLOT_CONFIG } from '@/utils/charts/binanceChartConfig';
+
+ const props = withDefaults(
+   defineProps<{
+@@ -23,6 +25,7 @@ const props = withDefaults(
+
+ const emit = defineEmits<{
+   refreshData: [pair: string, columns: string[]];
++  timeframeChange: [timeframe: string];
+ }>();
+
+ const settingsStore = useSettingsStore();
+@@ -49,6 +52,69 @@ function showConfigurator() {
+ }
+
+ const isSinglePairView = computed(() => botStore.activeBot.plotMultiPairs.length === 1);
++const chartTimeframes = ['1m', '5m', '15m', '1h', '4h', '1d'];
++const quickIndicators: { label: string; ariaLabel: string; plot: Partial<PlotConfig> }[] = [
++  {
++    label: 'MA',
++    ariaLabel: 'Moving averages',
++    plot: { main_plot: BINANCE_FUTURES_PLOT_CONFIG.main_plot },
++  },
++  {
++    label: 'VOL',
++    ariaLabel: 'Volume moving averages',
++    plot: { subplots: { Volume: BINANCE_FUTURES_PLOT_CONFIG.subplots.Volume } },
++  },
++  {
++    label: 'MACD',
++    ariaLabel: 'MACD 10 22 7',
++    plot: { subplots: { MACD: BINANCE_FUTURES_PLOT_CONFIG.subplots.MACD } },
++  },
++  {
++    label: 'KDJ',
++    ariaLabel: 'KDJ 9 3 3',
++    plot: { subplots: { KDJ: BINANCE_FUTURES_PLOT_CONFIG.subplots.KDJ } },
++  },
++];
++
++function isIndicatorActive(plot: Partial<PlotConfig>): boolean {
++  const mainColumns = Object.keys(plot.main_plot ?? {});
++  const subplotColumns = Object.entries(plot.subplots ?? {}).flatMap(([subplot, values]) =>
++    Object.keys(values).map((column) => [subplot, column]),
++  );
++  return (
++    mainColumns.every((column) => column in plotStore.plotConfig.main_plot) &&
++    subplotColumns.every(
++      ([subplot, column]) => column in (plotStore.plotConfig.subplots[subplot!] ?? {}),
++    )
++  );
++}
++
++function toggleIndicator(plot: Partial<PlotConfig>) {
++  const nextConfig = deepClone(plotStore.plotConfig);
++  const add = !isIndicatorActive(plot);
++  for (const [column, config] of Object.entries(plot.main_plot ?? {})) {
++    if (add) nextConfig.main_plot[column] = deepClone(config);
++    else delete nextConfig.main_plot[column];
++  }
++  for (const [subplot, columns] of Object.entries(plot.subplots ?? {})) {
++    if (add) {
++      nextConfig.subplots[subplot] = {
++        ...nextConfig.subplots[subplot],
++        ...deepClone(columns),
++      };
++    } else {
++      for (const column of Object.keys(columns)) {
++        delete nextConfig.subplots[subplot]?.[column];
++      }
++      if (Object.keys(nextConfig.subplots[subplot] ?? {}).length === 0) {
++        delete nextConfig.subplots[subplot];
++      }
++    }
++  }
++  plotStore.saveCustomPlotConfig(plotStore.plotConfigName, nextConfig);
++  if (plotStore.isEditing) plotStore.editablePlotConfig = nextConfig;
++  refresh();
++}
+
+ watch(
+   () => botStore.activeBot.selectedPair,
+@@ -195,6 +261,38 @@ const singlePairSelection = computed({
+           </div>
+         </div>
+       </div>
++      <div class="flex flex-wrap items-center justify-between gap-2 mx-1 mt-1" role="group" aria-label="Chart tools">
++        <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Chart timeframe">
++          <UButton
++            v-for="interval in chartTimeframes"
++            :key="interval"
++            type="button"
++            size="xs"
++            :color="timeframe === interval ? 'primary' : 'neutral'"
++            :variant="timeframe === interval ? 'solid' : 'ghost'"
++            :aria-label="`${interval} chart interval`"
++            :aria-pressed="timeframe === interval"
++            @click="emit('timeframeChange', interval)"
++          >
++            {{ interval }}
++          </UButton>
++        </div>
++        <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Chart indicators">
++          <UButton
++            v-for="indicator in quickIndicators"
++            :key="indicator.label"
++            type="button"
++            size="xs"
++            :color="isIndicatorActive(indicator.plot) ? 'primary' : 'neutral'"
++            :variant="isIndicatorActive(indicator.plot) ? 'solid' : 'ghost'"
++            :aria-label="indicator.ariaLabel"
++            :aria-pressed="isIndicatorActive(indicator.plot)"
++            @click="toggleIndicator(indicator.plot)"
++          >
++            {{ indicator.label }}
++          </UButton>
++        </div>
++      </div>
+       <div
+         v-if="botStore.activeBot.plotMultiPairs?.length > 0"
+         :class="{
+diff --git a/src/components/charts/ChartView.vue b/src/components/charts/ChartView.vue
+index 8af35d0..8fb2a9b 100644
+--- a/src/components/charts/ChartView.vue
++++ b/src/components/charts/ChartView.vue
+@@ -4,11 +4,13 @@ import type { ExchangeSelection, Markets, MarketsPayload, PairHistoryPayload } f
+
+ const botStore = useBotStore();
+ const chartStore = useChartConfigStore();
++const plotStore = usePlotConfigStore();
++const botChartTimeframe = ref('');
+
+ const finalTimeframe = computed<string>(() => {
+   return botStore.activeBot.isWebserverMode
+     ? chartStore.selectedTimeframe || botStore.activeBot.strategy?.timeframe || ''
+-    : botStore.activeBot.timeframe;
++    : botChartTimeframe.value || botStore.activeBot.timeframe;
+ });
+
+ const availablePairs = computed<string[]>(() => {
+@@ -58,13 +60,46 @@ function refreshOHLCV(pair: string, columns: string[]) {
+     }
+     botStore.activeBot.getPairHistory(payload);
+   } else {
+-    botStore.activeBot.getPairCandles({
++    const payload = {
+       pair: pair,
+       timeframe: finalTimeframe.value,
+       columns: columns,
+-    });
++    };
++    if (finalTimeframe.value !== botStore.activeBot.timeframe) {
++      botStore.activeBot.getChartCandles(payload);
++    } else {
++      botStore.activeBot.getPairCandles(payload);
++    }
++  }
++}
++
++function changeTimeframe(timeframe: string) {
++  if (botStore.activeBot.isWebserverMode) {
++    chartStore.selectedTimeframe = timeframe;
++  } else {
++    botChartTimeframe.value = timeframe;
+   }
+ }
++
++let chartRefreshTimer: ReturnType<typeof setInterval> | undefined;
++watch(
++  [finalTimeframe, () => botStore.activeBot.timeframe, () => botStore.activeBot.isWebserverMode],
++  ([selectedTimeframe, botTimeframe, isWebserverMode]) => {
++    if (chartRefreshTimer) clearInterval(chartRefreshTimer);
++    if (!isWebserverMode && selectedTimeframe && botTimeframe && selectedTimeframe !== botTimeframe) {
++      chartRefreshTimer = setInterval(() => {
++        for (const pair of botStore.activeBot.plotMultiPairs) {
++          refreshOHLCV(pair, plotStore.usedColumns);
++        }
++      }, selectedTimeframe === '1m' ? 5000 : 30000);
++    }
++  },
++  { immediate: true },
++);
++
++onUnmounted(() => {
++  if (chartRefreshTimer) clearInterval(chartRefreshTimer);
++});
+ const exchange = ref<{
+   customExchange: boolean;
+   selectedExchange: ExchangeSelection;
+@@ -167,6 +202,7 @@ watch(
+         :timerange="botStore.activeBot.isWebserverMode ? chartStore.timerange : undefined"
+         :strategy="botStore.activeBot.isWebserverMode ? chartStore.strategy : undefined"
+         @refresh-data="refreshOHLCV"
++        @timeframe-change="changeTimeframe"
+       >
+       </CandleChartContainer>
+     </div>
+diff --git a/src/pages/trade.vue b/src/pages/trade.vue
+index f134c89..304d1bd 100644
+--- a/src/pages/trade.vue
++++ b/src/pages/trade.vue
+@@ -50,14 +50,37 @@ const responsiveGridLayouts = computed(() => {
+   };
+ });
+
++const chartTimeframe = ref('');
++const activeChartTimeframe = computed(() => chartTimeframe.value || botStore.activeBot.timeframe);
++const plotStore = usePlotConfigStore();
++
+ function refreshOHLCV(pair: string, columns: string[]) {
+-  botStore.activeBot.getPairCandles({
+-    pair: pair,
+-    timeframe: botStore.activeBot.timeframe,
+-    columns: columns,
+-  });
++  const payload = { pair, timeframe: activeChartTimeframe.value, columns };
++  if (payload.timeframe === botStore.activeBot.timeframe) {
++    botStore.activeBot.getPairCandles(payload);
++  } else {
++    botStore.activeBot.getChartCandles(payload);
++  }
+ }
+
++let chartRefreshTimer: ReturnType<typeof setInterval> | undefined;
++watch(activeChartTimeframe, (timeframe) => {
++  if (chartRefreshTimer) clearInterval(chartRefreshTimer);
++  if (!timeframe) return;
++  const refreshChart = () => {
++    for (const pair of botStore.activeBot.plotMultiPairs) {
++      refreshOHLCV(pair, plotStore.usedColumns);
++    }
++  };
++  refreshChart();
++  if (timeframe !== botStore.activeBot.timeframe) {
++    chartRefreshTimer = setInterval(refreshChart, timeframe === '1m' ? 5000 : 30000);
++  }
++});
++onUnmounted(() => {
++  if (chartRefreshTimer) clearInterval(chartRefreshTimer);
++});
++
+ const tradingTabItems = computed<TabsItem[]>(() => {
+   const showText = settingsStore.multiPaneButtonsShowText;
+   return [
+@@ -244,9 +267,10 @@ const tradingTabItems = computed<TabsItem[]>(() => {
+           <CandleChartContainer
+             :available-pairs="botStore.activeBot.whitelist"
+             :historic-view="!!false"
+-            :timeframe="botStore.activeBot.timeframe"
++            :timeframe="activeChartTimeframe"
+             :trades="botStore.activeBot.allTrades"
+             @refresh-data="refreshOHLCV"
++            @timeframe-change="chartTimeframe = $event"
+           >
+           </CandleChartContainer>
+         </DraggableContainer>
+diff --git a/src/stores/ftbot.ts b/src/stores/ftbot.ts
+index 16a2854..9505bc2 100644
+--- a/src/stores/ftbot.ts
++++ b/src/stores/ftbot.ts
+@@ -67,6 +67,7 @@ import type {
+ import { BacktestSteps, LoadingStatus, RunModes, TimeSummaryOptions } from '@/types';
+ import type { FTWsMessage } from '@/types/wsMessageTypes';
+ import { FtWsMessageTypes } from '@/types/wsMessageTypes';
++import { addChartIndicators } from '@/utils/charts/chartIndicators';
+ import { useWebSocket } from '@vueuse/core';
+
+ import { evaluateFeatures } from '@/utils/features';
+@@ -368,6 +369,7 @@ export function createBotSubStore(botId: string, botName: string) {
+             result = data;
+           }
+           if (result) {
++            result = addChartIndicators(result);
+             candleData.value = {
+               ...candleData.value,
+               [`${payload.pair}__${payload.timeframe}`]: {
+@@ -389,6 +391,36 @@ export function createBotSubStore(botId: string, botName: string) {
+       }
+     }
+
++    async function getChartCandles(payload: PairCandlePayload) {
++      if (payload.pair && payload.timeframe) {
++        candleDataStatus.value = LoadingStatus.loading;
++        try {
++          const data = await api<PairHistory>('/chart_candles', {
++            method: 'POST',
++            body: payload,
++            timeout: 30000,
++          });
++          const result = addChartIndicators(data);
++          candleData.value = {
++            ...candleData.value,
++            [`${payload.pair}__${payload.timeframe}`]: {
++              pair: payload.pair,
++              timeframe: payload.timeframe,
++              data: result,
++            },
++          };
++          candleDataStatus.value = LoadingStatus.success;
++        } catch (err) {
++          console.error(err);
++          candleDataStatus.value = LoadingStatus.error;
++        }
++      } else {
++        const error = 'pair or timeframe not specified';
++        console.error(error);
++        return Promise.reject(error);
++      }
++    }
++
+     async function getPairHistory(payload: PairHistoryPayload) {
+       if (payload.pair && payload.timeframe) {
+         historyStatus.value = LoadingStatus.loading;
+@@ -418,7 +450,7 @@ export function createBotSubStore(botId: string, botName: string) {
+             pair: payload.pair,
+             timeframe: payload.timeframe,
+             timerange: payload.timerange,
+-            data: result,
++            data: result ? addChartIndicators(result) : result,
+           };
+           historyStatus.value = LoadingStatus.success;
+           return;
+@@ -1539,6 +1571,7 @@ export function createBotSubStore(botId: string, botName: string) {
+       getLocks,
+       deleteLock,
+       getPairCandles,
++      getChartCandles,
+       getPairHistory,
+       getStrategyPlotConfig,
+       getStrategyList,
+diff --git a/src/stores/plotConfig.ts b/src/stores/plotConfig.ts
+index 893de53..2509f91 100644
+--- a/src/stores/plotConfig.ts
++++ b/src/stores/plotConfig.ts
+@@ -1,5 +1,6 @@
+ import type { PlotConfig, PlotConfigStorage } from '@/types';
+ import { EMPTY_PLOTCONFIG } from '@/types';
++import { BINANCE_FUTURES_PLOT_CONFIG } from '@/utils/charts/binanceChartConfig';
+
+ const FT_PLOT_CONFIG_KEY = 'ftPlotConfig';
+
+@@ -112,7 +113,16 @@ export const usePlotConfigStore = defineStore(
+         // Ensure default plot config exists
+         if (Object.keys(context.store.customPlotConfigs).length === 0) {
+           console.log('Initialized plotconfig');
+-          context.store.customPlotConfigs = { default: deepClone(EMPTY_PLOTCONFIG) };
++          context.store.customPlotConfigs = {
++            default: deepClone(BINANCE_FUTURES_PLOT_CONFIG),
++          };
++        } else if (
++          Object.keys(context.store.customPlotConfigs).length === 1 &&
++          context.store.plotConfigName === 'default' &&
++          Object.keys(context.store.customPlotConfigs.default?.main_plot ?? {}).length === 0 &&
++          Object.keys(context.store.customPlotConfigs.default?.subplots ?? {}).length === 0
++        ) {
++          context.store.customPlotConfigs.default = deepClone(BINANCE_FUTURES_PLOT_CONFIG);
+         }
+       },
+     },
+diff --git a/src/types/plot.ts b/src/types/plot.ts
+index eacf2ed..26e28de 100644
+--- a/src/types/plot.ts
++++ b/src/types/plot.ts
+@@ -8,6 +8,8 @@ export type ChartTypeString = keyof typeof ChartType;
+
+ export interface IndicatorConfig {
+   color?: string;
++  positiveColor?: string;
++  negativeColor?: string;
+   type?: ChartType | ChartTypeString;
+   fill_to?: string;
+   scatterSymbolSize?: number;
+diff --git a/src/utils/charts/binanceChartConfig.ts b/src/utils/charts/binanceChartConfig.ts
+new file mode 100644
+index 0000000..ba913ee
+--- /dev/null
++++ b/src/utils/charts/binanceChartConfig.ts
+@@ -0,0 +1,29 @@
++import type { PlotConfig } from '@/types';
++
++export const BINANCE_FUTURES_PLOT_CONFIG: PlotConfig = {
++  main_plot: {
++    ma5: { color: '#f0b90b' },
++    ma20: { color: '#e6a53a' },
++    ma60: { color: '#ef4d78' },
++  },
++  subplots: {
++    Volume: {
++      volume_ma5: { color: '#55c7d6' },
++      volume_ma10: { color: '#ef4d78' },
++    },
++    MACD: {
++      macd_10_22_7: { color: '#a875ef' },
++      macdsignal_10_22_7: { color: '#ec48b4' },
++      macdhist_10_22_7: {
++        type: 'bar',
++        positiveColor: '#25b886',
++        negativeColor: '#ef4d78',
++      },
++    },
++    KDJ: {
++      kdj_k: { color: '#f0b90b' },
++      kdj_d: { color: '#ec48b4' },
++      kdj_j: { color: '#a875ef' },
++    },
++  },
++};
+diff --git a/src/utils/charts/candleChartSeries.ts b/src/utils/charts/candleChartSeries.ts
+index 8b4dc6a..26b4706 100644
+--- a/src/utils/charts/candleChartSeries.ts
++++ b/src/utils/charts/candleChartSeries.ts
+@@ -1,6 +1,11 @@
+ import type { IndicatorConfig } from '@/types';
+ import { ChartType } from '@/types';
+-import type { BarSeriesOption, LineSeriesOption, ScatterSeriesOption } from 'echarts';
++import type {
++  BarSeriesOption,
++  DefaultLabelFormatterCallbackParams as CallbackDataParams,
++  LineSeriesOption,
++  ScatterSeriesOption,
++} from 'echarts';
+
+ export type SupportedSeriesTypes = LineSeriesOption | BarSeriesOption | ScatterSeriesOption;
+
+@@ -17,7 +22,13 @@ export function generateCandleSeries(
+     xAxisIndex: axis,
+     yAxisIndex: axis,
+     itemStyle: {
+-      color: value.color || randomColor(),
++      color:
++        value.positiveColor && value.negativeColor
++          ? (params: CallbackDataParams) => {
++              const row = params.value as number[];
++              return row[col]! >= 0 ? value.positiveColor! : value.negativeColor!;
++            }
++          : value.color || randomColor(),
+     },
+     encode: {
+       x: colDate,
+diff --git a/src/utils/charts/chartIndicators.ts b/src/utils/charts/chartIndicators.ts
+new file mode 100644
+index 0000000..f67c285
+--- /dev/null
++++ b/src/utils/charts/chartIndicators.ts
+@@ -0,0 +1,143 @@
++import type { PairHistory } from '@/types';
++
++export const CHART_INDICATOR_COLUMNS = [
++  'ma5',
++  'ma20',
++  'ma60',
++  'volume_ma5',
++  'volume_ma10',
++  'macd_10_22_7',
++  'macdsignal_10_22_7',
++  'macdhist_10_22_7',
++  'kdj_k',
++  'kdj_d',
++  'kdj_j',
++];
++
++function readColumn(history: PairHistory, name: string): number[] {
++  const index = history.columns.indexOf(name);
++  if (index < 0) return history.data.map(() => Number.NaN);
++  return history.data.map((row) => (typeof row[index] === 'number' ? row[index]! : Number.NaN));
++}
++
++function rollingMean(values: number[], period: number): number[] {
++  const result = Array<number>(values.length).fill(Number.NaN);
++  let sum = 0;
++  for (let index = 0; index < values.length; index += 1) {
++    const value = values[index]!;
++    sum += value;
++    if (index >= period) sum -= values[index - period]!;
++    if (index >= period - 1) result[index] = sum / period;
++  }
++  return result;
++}
++
++function exponentialMean(values: number[], period: number): number[] {
++  const result = Array<number>(values.length).fill(Number.NaN);
++  const alpha = 2 / (period + 1);
++  let firstIndex = -1;
++  let seed = 0;
++  let previous = Number.NaN;
++
++  for (let index = 0; index < values.length; index += 1) {
++    const value = values[index]!;
++    if (!Number.isFinite(value)) {
++      firstIndex = -1;
++      seed = 0;
++      previous = Number.NaN;
++      continue;
++    }
++
++    if (firstIndex < 0) firstIndex = index;
++    if (index - firstIndex < period) {
++      seed += value;
++      if (index - firstIndex === period - 1) {
++        previous = seed / period;
++        result[index] = previous;
++      }
++      continue;
++    }
++
++    previous = alpha * value + (1 - alpha) * previous;
++    result[index] = previous;
++  }
++  return result;
++}
++
++function kdj(high: number[], low: number[], close: number[]) {
++  const kValues = Array<number>(close.length).fill(Number.NaN);
++  const dValues = Array<number>(close.length).fill(Number.NaN);
++  const jValues = Array<number>(close.length).fill(Number.NaN);
++  let k = 50;
++  let d = 50;
++
++  for (let index = 8; index < close.length; index += 1) {
++    const highest = Math.max(...high.slice(index - 8, index + 1));
++    const lowest = Math.min(...low.slice(index - 8, index + 1));
++    const range = highest - lowest;
++    const rsv = range === 0 ? 50 : ((close[index]! - lowest) / range) * 100;
++    k = (2 * k + rsv) / 3;
++    d = (2 * d + k) / 3;
++    kValues[index] = k;
++    dValues[index] = d;
++    jValues[index] = 3 * k - 2 * d;
++  }
++
++  return [kValues, dValues, jValues];
++}
++
++export function addChartIndicators(history: PairHistory): PairHistory {
++  const close = readColumn(history, 'close');
++  const high = readColumn(history, 'high');
++  const low = readColumn(history, 'low');
++  const volume = readColumn(history, 'volume');
++  if (close.some((value) => !Number.isFinite(value))) return history;
++
++  const fast = exponentialMean(close, 10);
++  const slow = exponentialMean(close, 22);
++  const macd = fast.map((value, index) =>
++    Number.isFinite(value) && Number.isFinite(slow[index]!) ? value - slow[index]! : Number.NaN,
++  );
++  const macdSignal = exponentialMean(macd, 7);
++  const [kdjK, kdjD, kdjJ] = kdj(high, low, close);
++  const indicators = new Map<string, number[]>([
++    ['ma5', rollingMean(close, 5)],
++    ['ma20', rollingMean(close, 20)],
++    ['ma60', rollingMean(close, 60)],
++    ['volume_ma5', rollingMean(volume, 5)],
++    ['volume_ma10', rollingMean(volume, 10)],
++    ['macd_10_22_7', macd],
++    ['macdsignal_10_22_7', macdSignal],
++    [
++      'macdhist_10_22_7',
++      macd.map((value, index) =>
++        Number.isFinite(value) && Number.isFinite(macdSignal[index]!)
++          ? value - macdSignal[index]!
++          : Number.NaN,
++      ),
++    ],
++    ['kdj_k', kdjK],
++    ['kdj_d', kdjD],
++    ['kdj_j', kdjJ],
++  ]);
++
++  const columns = [...history.columns];
++  const data = history.data.map((row) => [...row]);
++  for (const [name, values] of indicators) {
++    let column = columns.indexOf(name);
++    if (column < 0) {
++      column = columns.length;
++      columns.push(name);
++    }
++    data.forEach((row, index) => {
++      row[column] = values[index]!;
++    });
++  }
++
++  return {
++    ...history,
++    columns,
++    all_columns: [...new Set([...(history.all_columns ?? history.columns), ...CHART_INDICATOR_COLUMNS])],
++    data,
++  };
++}

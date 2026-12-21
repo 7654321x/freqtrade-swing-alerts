@@ -1,0 +1,182 @@
+from unittest import TestCase
+from unittest.mock import patch
+
+import ccxt
+import pandas as pd
+from fastapi.testclient import TestClient
+
+from freqtrade.enums import CandleType
+from freqtrade.rpc.chan_market import _aligned_means, _lower_bars, structure_snapshot
+from freqtrade.rpc.swing_annotations import swing_annotations
+from freqtrade.strategy.chan_structure import LOWER, SECONDS
+from swing_viewer import app
+from tests.strategy.test_chan_structure import path
+
+
+def microbars(bars, tf):
+    step = SECONDS[LOWER[tf]]
+    data = {}
+    for b in bars.itertuples():
+        t = int(b.date.timestamp())
+        for offset in range(0, SECONDS[tf], step):
+            c = b.close if offset + step == SECONDS[tf] else b.open
+            data[t + offset] = (b.open, b.high, b.low, c)
+    return data
+
+
+class ChanMarketTests(TestCase):
+    def test_macd_is_separate_from_the_original_indicator_columns(self):
+        bars = path("15m", [(101, 106, 98, 105)] * 15)
+        now = bars.date.iloc[-1]
+        rows = [
+            [int(b.date.timestamp()) * 1000, b.open, b.high, b.low, b.close, b.volume]
+            for b in bars.itertuples()
+        ]
+        scope = "freqtrade.rpc.api_server.swing_alerts"
+        with (
+            TestClient(app, base_url="http://127.0.0.1") as client,
+            patch(f"{scope}.public_klines", return_value=rows),
+            patch(f"{scope}.dt_now", return_value=now),
+            patch("freqtrade.rpc.chan_market._lower_bars", return_value=microbars(bars, "15m")),
+        ):
+            data = client.get(
+                "/api/v1/swing-alerts?symbol=ANTUSDT&timeframe=15m&structure=true&breaches=false"
+            ).json()
+        self.assertEqual(data["symbol"], "ANTUSDT")
+        self.assertTrue(all(len(row) == 5 for row in data["oscillators"]))
+        self.assertNotIn("breaches", data)
+        self.assertEqual(len(data["macd"]), 4)
+        self.assertEqual(data["macd"][-1][0], data["closed_through"] - 900)
+        for time, dif, dea, histogram in data["macd"]:
+            self.assertLess(time, data["closed_through"])
+            self.assertAlmostEqual(histogram, dif - dea, places=7)
+
+    def test_missing_child_and_changed_parent_are_excluded(self):
+        bars = path("5m").tail(3).astype({"high": float})
+        sub = microbars(bars, "5m")
+        self.assertEqual(len(_aligned_means(bars, "5m", sub)), 3)
+        del sub[min(sub) + 60]
+        bars.loc[bars.index[-1], "high"] += 0.01
+        self.assertEqual(
+            list(_aligned_means(bars, "5m", sub)), [int(bars.date.iloc[1].timestamp())]
+        )
+
+    @patch("freqtrade.rpc.chan_market._lower_bars", side_effect=ccxt.RequestTimeout())
+    def test_missing_small_timeframe_leaves_observations_and_disables_trend(self, get):
+        bars = path()
+        result = structure_snapshot("ETHUSDT", "4h", bars, bars.date.iloc[-1] + pd.Timedelta("4h"))
+        self.assertEqual(result["lower_missing"], len(bars))
+        self.assertEqual({e["stage"] for e in result["structure"]}, {"watch", "local"})
+        get.assert_called_once()
+
+    @patch("freqtrade.rpc.chan_market.ccxt.binanceusdm")
+    def test_public_pages_exclude_open_bar_and_cache_closed_window(self, factory):
+        _lower_bars.cache_clear()
+        self.addCleanup(_lower_bars.cache_clear)
+        read = factory.return_value.fapiPublicGetKlines
+
+        def page(q):
+            return [
+                [ts, 100, 110, 90, 101, 5] for ts in range(q["startTime"], q["endTime"] + 1, 60000)
+            ]
+
+        read.side_effect = page
+        end = 1_800_000_000
+        result = _lower_bars("ETHUSDT", "5m", end)
+        self.assertEqual(len(result), 2500)
+        self.assertEqual(max(result), end - 60)
+        self.assertIs(result, _lower_bars("ETHUSDT", "5m", end))
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(read.call_args.args[0]["interval"], "1m")
+        read.side_effect = lambda q: page(q) + page(q)[:1]
+        with self.assertRaises(ValueError):
+            _lower_bars("ETHUSDT", "5m", end + 300)
+
+    def test_panel_and_paper_chart_agree_on_all_intervals(self):
+        config = {
+            "exchange": {"name": "binance"},
+            "candle_type_def": CandleType.FUTURES,
+            "strategy": "Swing4hPaper",
+            "dry_run": True,
+        }
+        scope = "freqtrade.rpc.api_server.swing_alerts"
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            self.assertEqual(client.get("/api/v1/swing-alerts?timeframe=1m").status_code, 422)
+            for tf, lower in LOWER.items():
+                bars = path(tf)
+                now = bars.date.iloc[-1] + pd.Timedelta(seconds=SECONDS[tf])
+                rows = [
+                    [int(b.date.timestamp()) * 1000, b.open, b.high, b.low, b.close, b.volume]
+                    for b in bars.itertuples()
+                ]
+                rows.append([int(now.timestamp()) * 1000, 111, 155, 10, 122, 1])
+                with (
+                    patch(f"{scope}.public_klines", return_value=rows),
+                    patch(f"{scope}.dt_now", return_value=now),
+                    patch(
+                        "freqtrade.rpc.chan_market._lower_bars", return_value=microbars(bars, tf)
+                    ),
+                ):
+                    data = client.get(
+                        "/api/v1/swing-alerts", params={"timeframe": tf, "structure": True}
+                    ).json()
+                    self.assertEqual(data["timeframe"], tf)
+                    self.assertEqual(data["lower_timeframe"], lower)
+                    self.assertEqual(data["lower_missing"], 0)
+                    self.assertEqual(data["structure"][-1]["stage"], "trend")
+                    self.assertEqual(data["structure"][-1]["closed_at"], int(now.timestamp()))
+                    self.assertEqual(data["structure"][-1]["grade"], "trend")
+                    self.assertEqual(
+                        data["oscillators"][-1][1:], data["structure"][-1]["momentum"]["now"]
+                    )
+                    self.assertTrue(all(v[0] < now.timestamp() for v in data["oscillators"]))
+                    self.assertTrue(
+                        all(v["time"] < now.timestamp() for v in data["breaches"].values())
+                    )
+                    self.assertTrue(data["breaches"])
+                    panel = client.get(
+                        "/api/v1/swing-alerts",
+                        params={"timeframe": tf, "structure": True, "breaches": False},
+                    ).json()
+                    self.assertEqual(panel, {k: v for k, v in data.items() if k != "breaches"})
+                    self.assertTrue(any(s["grade"] == "strong" for s in data["structure"]))
+                    if tf != "4h":
+                        self.assertEqual(data["alerts"], [])
+                        self.assertIsNone(data["preview"])
+                    args = ("ETH/USDT:USDT", tf, bars)
+                    native = swing_annotations(config, *args, as_of=now, interactive=True)
+                    deep = swing_annotations(config, *args, as_of=now)
+                    candidate = dict(config, strategy="Swing4hTopShortPaper")
+                    self.assertEqual(
+                        swing_annotations(candidate, *args, as_of=now, interactive=True), native
+                    )
+                    self.assertEqual(
+                        swing_annotations(
+                            dict(candidate, dry_run=False), *args, as_of=now, interactive=True
+                        ),
+                        deep,
+                    )
+                    self.assertEqual(len(native), len(deep) + len(data["structure"]))
+                    self.assertEqual(
+                        [int(s["x"].timestamp()) for s in native[len(deep) :]],
+                        [s["time"] for s in data["structure"]],
+                    )
+                    self.assertEqual(native[-1]["label"], "上涨中")
+                    self.assertTrue(any(point["label"] == "底 ★" for point in native))
+                    self.assertFalse(any(point["color"] == "#98a5ae" for point in native))
+                    for event in data["structure"]:
+                        if str(event["pivot_time"]) in data["breaches"]:
+                            expected = "顶" if event["side"] == "top" else "底"
+                            self.assertTrue(
+                                any(
+                                    int(p["x"].timestamp()) == event["time"]
+                                    and p["label"].startswith(expected)
+                                    for p in native
+                                )
+                            )
+                    self.assertEqual(
+                        swing_annotations(
+                            dict(config, dry_run=False), *args, as_of=now, interactive=True
+                        ),
+                        deep,
+                    )

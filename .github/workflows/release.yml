@@ -1,0 +1,51 @@
+name: Swing Alerts Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: swing-alerts-release
+  queue: max
+
+jobs:
+  release:
+    if: github.repository == '7654321x/freqtrade-swing-alerts'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Tag the exact push and publish its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # New pushes get a new number. A rerun retains the original number.
+          version="1.$((GITHUB_RUN_NUMBER - 1))"
+          repo="repos/$GITHUB_REPOSITORY"
+          ref="refs/tags/$version"
+          existing=$(gh api "$repo/git/matching-refs/tags/$version" \
+            --jq ".[] | select(.ref == \"$ref\") | .object.sha")
+
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "$repo/git/refs" -f ref="$ref" -f sha="$GITHUB_SHA" --silent
+          elif [[ "$existing" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $version already belongs to a different commit."
+            exit 1
+          elif gh release view "$version" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            echo "Release $version already exists at $GITHUB_SHA."
+            exit 0
+          fi
+
+          notes="[$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA)"
+          if [[ "$version" == "1.0" ]]; then
+            notes="首版包含布林带盘中预警、收盘确认、五周期图表、预警回放和 4H 模拟策略。仓库不含个人配置、密钥和交易数据。"$'\n\n'"$notes"
+          fi
+          gh release create "$version" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$version" --notes "$notes"

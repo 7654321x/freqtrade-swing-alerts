@@ -1,0 +1,238 @@
+"""Read-only Binance USD-M price action monitor, shared by FreqUI and the local viewer."""
+
+import logging
+from math import isfinite
+from pathlib import Path
+from typing import Annotated, Literal
+
+import ccxt
+import pandas as pd
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from starlette.responses import FileResponse
+
+from freqtrade.data.converter import ohlcv_to_dataframe
+from freqtrade.enums import CandleType, RunMode
+from freqtrade.rpc.api_server.deps import get_rpc_optional
+from freqtrade.rpc.chan_market import structure_snapshot
+from freqtrade.rpc.rpc import RPC
+from freqtrade.rpc.swing_annotations import is_swing_market
+from freqtrade.rpc.swing_research import research_snapshot
+from freqtrade.strategy.chan_structure import SECONDS
+from freqtrade.strategy.price_action import BAR, WARMUP, price_action_snapshot
+from freqtrade.strategy.swing_entries import top_short_events
+from freqtrade.util import dt_now
+
+
+logger = logging.getLogger(__name__)
+ui = APIRouter(include_in_schema=False)
+router = APIRouter(tags=["Candle data"])
+DIRECTORY = Path(__file__).parent / "ui/swing-alerts"
+CHART = DIRECTORY.parent / "rule-backtest/lightweight-charts-5.2.0.mjs"
+
+
+@ui.get("/swing-alerts")
+def viewer():
+    return FileResponse(DIRECTORY / "index.html")
+
+
+@ui.get("/swing-alerts/{asset}")
+def viewer_asset(asset: str):
+    if asset == "chart.mjs":
+        return FileResponse(CHART, media_type="text/javascript")
+    files = {
+        "app.js": "text/javascript",
+        "signals.js": "text/javascript",
+        "style.css": "text/css",
+        "frequi.js": "text/javascript",
+        "frequi.css": "text/css",
+        "session.js": "text/javascript",
+    }
+    if asset not in files:
+        raise HTTPException(404, "Not Found")
+    return FileResponse(DIRECTORY / asset, media_type=files[asset])
+
+
+def public_klines(symbol: str, limit: int = 499, *, timeframe: str = "4h") -> list:
+    # Do not load a bot config, private exchange client, keys or balances.
+    return ccxt.binanceusdm({"timeout": 10000}).fapiPublicGetKlines(
+        {"symbol": symbol, "interval": timeframe, "limit": limit}
+    )
+
+
+def snapshot(
+    symbol: str,
+    rows: list,
+    now: pd.Timestamp,
+    timeframe: str = "4h",
+    structure: bool = False,
+    *,
+    breaches: bool = True,
+    short_only: bool = False,
+) -> dict:
+    # The next open proves the prior bar is complete even near a clock boundary.
+    values = [[int(row[0]), *map(float, row[1:6])] for row in rows]
+    interval = pd.Timedelta(seconds=SECONDS[timeframe])
+    step = SECONDS[timeframe] * 1000
+    if len(values) < WARMUP + 2:
+        raise HTTPException(422, "当前周期的 K 线历史不足。暂时无法判断。")
+    for i, (ts, o, h, low, c, volume) in enumerate(values):
+        if (
+            ts % step
+            or (i and ts - values[i - 1][0] != step)
+            or not all(map(isfinite, (o, h, low, c, volume)))
+            or volume < 0
+            or not 0 < low <= min(o, c) <= max(o, c) <= h
+        ):
+            raise HTTPException(503, "K 线不连续或价格异常。已暂停提醒。")
+    bars = ohlcv_to_dataframe(
+        values,
+        timeframe,
+        symbol,
+        fill_missing=False,
+        drop_incomplete=False,
+        candle_type=CandleType.FUTURES,
+    )
+    current = bars.date.iloc[-1]
+    if current != now.floor(interval):
+        raise HTTPException(503, "最新 K 线尚未更新。已暂停提醒。稍后自动重试。")
+    signals, pending = price_action_snapshot(bars, as_of=now, interval=interval)
+    shorts = top_short_events(bars, signals, as_of=now, interval=interval)
+    base = {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "seconds": SECONDS[timeframe],
+        "as_of": int(now.timestamp()),
+        "closed_through": int(current.timestamp()),
+        "top_shorts": shorts[-1:] if short_only else shorts,
+    }
+    # The other four summary tiles need no sub-bars, oscillators or raw history.
+    if short_only:
+        return base
+    preview = None
+    if timeframe == "4h" and not pending.empty:
+        candidate = pending.iloc[0]
+        preview = {
+            "time": int(current.timestamp()),
+            "side": candidate.side,
+            "price": float(candidate.price),
+            "deep": bool(candidate.deep),
+        }
+    # Do not display warm-up candles as though they had been checked for signals.
+    shown = bars.iloc[WARMUP:]
+    return {
+        **(
+            structure_snapshot(symbol, timeframe, bars, now, breaches=breaches)
+            if structure or timeframe != "4h"
+            else {}
+        ),
+        **base,
+        "research": research_snapshot(symbol, timeframe, bars, shorts, base["as_of"]),
+        "preview": preview,
+        "candles": [
+            [int(b.date.timestamp()), b.open, b.high, b.low, b.close, b.volume]
+            for b in shown.itertuples()
+        ],
+        "alerts": [
+            {
+                "time": int(s.date.timestamp()),
+                "closed_at": int(s.closed_at.timestamp()),
+                "side": s.side,
+                "pattern": s.pattern,
+                "price": s.price,
+                "extreme": s.extreme,
+                "reference": s.reference,
+                "unit": s.unit,
+                "deep": s.deep,
+            }
+            for s in signals.itertuples()
+            if timeframe == "4h"
+        ],
+    }
+
+
+def monitor_snapshot(
+    symbol: str,
+    rpc: RPC | None,
+    timeframe: str = "4h",
+    structure: bool = False,
+    *,
+    breaches: bool = True,
+    short_only: bool = False,
+) -> dict:
+    """Use the paper bot's actual closed candles. Only fetch the live bar separately."""
+    if timeframe != "4h":
+        rows = public_klines(symbol, timeframe=timeframe)
+        return snapshot(
+            symbol,
+            rows,
+            pd.Timestamp(dt_now()),
+            timeframe,
+            breaches=breaches,
+            short_only=short_only,
+        )
+    pair = symbol.removesuffix("USDT") + "/USDT:USDT"
+    bot = rpc._freqtrade if rpc is not None else None
+    if not (
+        bot is not None
+        and bot.config.get("dry_run") is True
+        and bot.config.get("runmode") == RunMode.DRY_RUN
+        and is_swing_market(bot.config, pair, bot.config.get("timeframe", ""))
+        and pair in bot.active_pair_whitelist
+    ):
+        return snapshot(
+            symbol,
+            public_klines(symbol),
+            pd.Timestamp(dt_now()),
+            structure=structure,
+            breaches=breaches,
+            short_only=short_only,
+        )
+
+    live = public_klines(symbol, limit=2)
+    now = pd.Timestamp(dt_now())
+    bars, analyzed = bot.dataprovider.get_analyzed_dataframe(pair, "4h")
+    if bars.empty or len(live) != 2 or bars.date.iloc[-1] != now.floor(BAR) - BAR:
+        raise HTTPException(503, "等待模拟机器人更新 4 小时收盘行情。已暂停提醒。")
+    columns = ["date", "open", "high", "low", "close", "volume"]
+    rows = [
+        [int(date.timestamp()) * 1000, *prices]
+        for date, *prices in bars[columns].tail(498).itertuples(index=False, name=None)
+    ]
+    if int(live[0][0]) != rows[-1][0] or list(map(float, live[0][1:5])) != rows[-1][1:5]:
+        raise HTTPException(503, "机器人与币安最近收盘行情不一致。已暂停提醒。")
+    result = snapshot(
+        symbol,
+        [*rows, live[-1]],
+        now,
+        structure=structure,
+        breaches=breaches,
+        short_only=short_only,
+    )
+    result["paper_bot"] = {
+        "state": str(bot.state),
+        "strategy": bot.config["strategy"],
+        "analyzed_at": int(analyzed.timestamp()),
+    }
+    return result
+
+
+@router.get("/swing-alerts")
+def swing_alerts(
+    response: Response,
+    symbol: Annotated[str, Query(pattern=r"^[A-Z0-9]{1,20}USDT$")] = "ETHUSDT",
+    timeframe: Literal["1d", "4h", "1h", "15m", "5m"] = "4h",
+    structure: bool = False,
+    rpc: RPC | None = Depends(get_rpc_optional),
+    breaches: bool = True,
+    short_only: bool = False,
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return monitor_snapshot(
+            symbol, rpc, timeframe, structure, breaches=breaches, short_only=short_only
+        )
+    except ccxt.BadSymbol as error:
+        raise HTTPException(404, "币安 U 本位合约中未找到这个代码。") from error
+    except (ccxt.BaseError, ValueError, TypeError, IndexError) as error:
+        logger.warning("%s candles unavailable for %s: %s", timeframe, symbol, error)
+        raise HTTPException(502, "未能获取有效的币安行情。稍后自动重试。") from error
