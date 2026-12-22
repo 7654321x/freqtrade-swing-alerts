@@ -2,11 +2,12 @@
 
 from itertools import pairwise
 from unittest import TestCase
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
-from freqtrade.strategy.chan_signals import chan_analysis, stroke_macd_area
+from freqtrade.strategy.chan_signals import chan_analysis, classify, stroke_macd_area
 
 
 def sample(sign=1, seconds=300):
@@ -75,6 +76,40 @@ class ChanSignalTests(TestCase):
                     chan_analysis(bars.iloc[:i], step, cutoff, macd[:i])["chan_signals"], expected
                 )
                 self.assertEqual(chan_analysis(bars, step, cutoff, macd)["chan_signals"], expected)
+
+    def test_extended_tail_keeps_first_kind_for_next_second_point(self):
+        # Force competing decisions only on the extending leg. The subsequent
+        # second point must pass the real classifier without a broken origin.
+        for sign, suffix in [(1, "S"), (-1, "B")]:
+            bars, step, _ = sample()
+            prices = [12, 10, 12, 15, 18, 20, 18, 16, 14, 12, 16, 20, 24]
+            prices += [30, 28, 32, 30, 28, 25, 22, 23, 25, 26, 28, 26]
+            bars = bars.iloc[: len(prices)].copy()
+            for col in ["open", "high", "low", "close"]:
+                bars[col] = 50 + sign * np.array(prices)
+            times = [int(t.timestamp()) for t in bars.date]
+            for later in ("3", "1", None):
+
+                def decide(leg, locked, zone, extreme, times=times, suffix=suffix, later=later):
+                    if leg["end"] == times[13]:
+                        return "1" + suffix, leg["to_price"]
+                    if leg["end"] == times[15]:
+                        return (later + suffix, leg["to_price"]) if later else None
+                    return classify(leg, locked, zone, extreme)
+
+                with patch("freqtrade.strategy.chan_signals.classify", side_effect=decide):
+                    result = chan_analysis(bars, step, bars.date.iloc[-1] + step, [])
+                    before = chan_analysis(bars, step, bars.date.iloc[15], [])
+                leg = next(x for x in result["chan_price"]["strokes"] if x["end"] == times[15])
+                self.assertEqual(leg["kind"], "1" + suffix)
+                events = result["chan_signals"]
+                self.assertEqual(events[:1], before["chan_signals"])
+                opposite = "B" if suffix == "S" else "S"
+                expected = ["1" + suffix]
+                if later == "3":
+                    expected.append("3" + suffix)
+                expected.extend(["3" + opposite, "2" + suffix])
+                self.assertEqual([x["kind"] for x in events], expected)
 
     def test_inclusive_signed_area_gap_and_open_bar(self):
         values = {0: (-2, 0, -1), 60: (1, 0, 3), 120: (-3, 0, -2)}

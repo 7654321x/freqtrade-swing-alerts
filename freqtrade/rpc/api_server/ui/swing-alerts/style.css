@@ -154,6 +154,7 @@ main { width: min(100%, 1880px); margin: auto; padding: 20px clamp(12px, 2.4vw, 
 .level-rail { display: none; }
 @media (min-width: 960px) {
   #chart.has-levels { margin-right: 146px; }
+  #chart.has-levels:has(.level-rail .merged) { margin-right: 220px; }
   .has-levels .level-rail {
     display: block; position: absolute; left: calc(100% + 4px); top: 0;
     width: 134px; height: 100%; pointer-events: none; font-variant-numeric: tabular-nums;

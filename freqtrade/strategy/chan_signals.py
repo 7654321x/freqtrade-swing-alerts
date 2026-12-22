@@ -98,10 +98,17 @@ def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new"):
             for t in range(leg["start"] + seconds, leg["confirmed_at"], seconds)
         )
         decision = classify(leg, locked, zone, (max if up else min)(prices))
+        # Extensions rebuild the tail dict. Recover its strongest confirmed kind
+        # from the same per-start history used for event deduplication.
+        suffix = "S" if up else "B"
+        for rank in ("1", "3", "2"):
+            candidate = rank + suffix
+            if (leg["start"], candidate) in emitted or (decision and decision[0] == candidate):
+                leg["kind"] = candidate
+                break
         if not decision:
             return
         kind, invalidation = decision
-        leg["kind"] = kind
         # A tail extension is not a second first-retest opportunity.
         key = leg["start"], kind
         if key in emitted:
@@ -126,5 +133,7 @@ def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new"):
     )
     position = "none"
     if any(level["kind"] == "zg" for level in geometry["key_levels"]):
-        position = geometry["zones"][-1]["status"]
+        zone = geometry["zones"][-1]
+        close = bars.loc[bars.date + interval <= as_of, "close"].iloc[-1]
+        position = "above" if close > zone["zg"] else "below" if close < zone["zd"] else "inside"
     return {"chan_price": geometry, "chan_signals": signals, "chan_position": position}

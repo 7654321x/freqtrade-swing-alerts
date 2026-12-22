@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from freqtrade.strategy.chan_price import price_structure
+from freqtrade.strategy.chan_signals import chan_analysis
 from freqtrade.strategy.chan_structure import (
     BOTTOM,
     LOWER,
@@ -66,6 +67,24 @@ class PriceOnlyTests(TestCase):
     def draw(self, bars, until=None, mode="new"):
         as_of = bars.date.iloc[-1] + self.step if until is None else until
         return price_structure(bars, interval=self.step, as_of=as_of, stroke_mode=mode)
+
+    def test_locked_breakout_survives_close_back_inside(self):
+        path = [12]
+        for a, b in pairwise([10, 20, 12, 19, 14, 30, 25, 32]):
+            path.extend(np.linspace(a, b, 4, endpoint=False))
+        for sign, status in [(1, "broken_up"), (-1, "broken_down")]:
+            bars = self.bars(50 + sign * np.array([*path, 32, 29, 16]))
+            end = bars.date.iloc[-1] + self.step
+            result = chan_analysis(bars, self.step, end, [])
+            zone = result["chan_price"]["zones"][-1]
+            self.assertEqual(zone["status"], status)
+            self.assertEqual(result["chan_position"], "inside")
+            prior = chan_analysis(bars, self.step, end - self.step, [])
+            self.assertEqual(prior["chan_position"], "above" if sign == 1 else "below")
+            self.assertEqual(prior["chan_price"]["zones"][-1], zone)
+            for edge in ("zg", "zd"):
+                bars.loc[bars.index[-1], ["open", "high", "low", "close"]] = zone[edge]
+                self.assertEqual(chan_analysis(bars, self.step, end, [])["chan_position"], "inside")
 
     def test_fractal_source_close_delay_and_independence_from_indicators(self):
         bars = self.bars([9, 7, 7, 8])

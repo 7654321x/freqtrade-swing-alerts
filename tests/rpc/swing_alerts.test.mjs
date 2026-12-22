@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  areaText, chanSummary, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  areaText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
@@ -800,13 +800,30 @@ test('axis levels and selected invalidation appear only from confirmation onward
   assert.deepEqual(labels(),['中枢下沿 8']);
   to=20;
   assert.deepEqual(labels(),['中枢下沿 8','失效 9']);
+  let lines = 0;
+  context.stroke = () => lines++;
+  update({key_levels:[
+    {kind:'last_top',label:'前高',price:10,since:10},
+    {kind:'zg',price:10+1e-10,since:25},
+    {kind:'last_top',label:'前高',price:10,since:10},
+  ]},{levels:true});
+  assert.deepEqual(labels(),['前高 10']);
+  to=25;
+  assert.deepEqual(labels(),['中枢上沿 / 前高 10.0000000001']);
+  assert.equal(lines,2);
+  assert.equal(rows[0].color,'#ad4358');
   update(geometry,{levels:false});
   assert.deepEqual(labels(),[]);
 });
 
 test('price rail separates clustered labels and stays inside the main pane', () => {
   assert.deepEqual(layoutLevels([99,1,98,2].map(y=>({y})),100).map(r=>r.center),[12,36,64,88]);
-  assert.deepEqual(layoutLevels([{y:1},{y:2}],40),[]);
+  assert.deepEqual(layoutLevels([{y:1},{y:2}],40),[{y:1,center:12}]);
+  const rows = ['last_bottom','dd','zd','gg','last_top','zg'].map((kind,y)=>({kind,y}));
+  assert.deepEqual(layoutLevels(rows,80).map(r=>r.kind),['zd','gg','zg']);
+  assert.deepEqual(layoutLevels(rows,80,40).map(r=>r.center),[20,60]);
+  assert.deepEqual(layoutLevels(rows,23),[]);
+  assert.deepEqual(['above','below','inside','none'].map(zoneText),['中枢上','中枢下','中枢内','暂无中枢']);
 });
 
 test('Chan chart keeps confirmation controls without a duplicate zone summary', () => {

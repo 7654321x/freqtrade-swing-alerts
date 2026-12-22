@@ -22,7 +22,7 @@
 2. **1S / 1B** 向上离开中枢并超过 GG，且相对同向入中枢笔，柱面积减小或 DIF 峰值降低。缺少可比较的进入笔时仅凭新高无法确认。失效参考为该极值。
 3. **2S / 2B** 前一同向笔出现一卖或其起点被反向跌破，随后反弹未创新高。失效参考为前高。
 
-行情接口使用 `structure=true` 和 `stroke_mode=new|classic`。结构在 `chan_price`，位置在 `chan_position`，买卖点在 `chan_signals`。加 `short_only=true` 只返回摘要。时间戳为 Unix 秒，`pivot_time` 是极值 K 线开盘时间，分型的 `closed_at` 和买卖点的 `confirmed_at` 表示各自确认时间，笔的 `locked_at` 表示固定时间。图上回标的极值不能当作当时已知的成交价。历史窗口起点改变可能影响结构。
+行情接口使用 `structure=true` 和 `stroke_mode=new|classic`。结构在 `chan_price`，已固定笔决定中枢的 `status`（`active`、`broken_up`、`broken_down`）。最新收盘位置 `chan_position` 独立使用 `above`、`below`、`inside`、`none`（边界算区间内），旧接口调用方需同步更新位置取值，买卖点在 `chan_signals`。加 `short_only=true` 只返回摘要。时间戳为 Unix 秒，`pivot_time` 是极值 K 线开盘时间，分型的 `closed_at` 和买卖点的 `confirmed_at` 表示各自确认时间，笔的 `locked_at` 表示固定时间。图上回标的极值不能当作当时已知的成交价。历史窗口起点改变可能影响结构。
 
 后台默认不发送缠论通知。可在通知进程的环境中设置 `ALERT_CHAN_SIGNALS=1S,2S,3S` 或 `1S,2S,3S,1B,2B,3B`。后台采用新笔，沿用现有渠道、时效限制和 SQLite 去重。可用 `python scripts/run_alert_notifier.py --dry-run --once` 预览。观察提示和失效参考仅用于复盘，不自动下单，也不保证盈利。
 

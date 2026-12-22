@@ -466,6 +466,7 @@ export function markersAt(alerts, time, confirmations) {
 
 export const areaText = ratio => Number.isFinite(ratio) ? ratio.toFixed(2) + '×' : '无法比较';
 export const zoneText = status => ({
+  above: '中枢上', below: '中枢下', inside: '中枢内',
   broken_up: '中枢上', broken_down: '中枢下', active: '中枢内',
 })[status] ?? '暂无中枢';
 
@@ -480,13 +481,16 @@ const zoneLabels = { zg:'中枢上沿', zd:'中枢下沿', gg:'中枢最高价',
 export const levelLabel = level => zoneLabels[level.kind] ?? level.label;
 
 
-export function layoutLevels(rows, height) {
-  const sorted = [...rows].sort((a,b) => a.y - b.y);
-  const gap = 24;
-  if (sorted.length * gap > height) return [];
-  let bottom = 12;
+const levelRank = row => ({zg:1, zd:2, gg:3, dd:4, last_top:5, last_bottom:6, stop:7})[row.kind] ?? 99;
+const byRank = (a,b) => levelRank(a) - levelRank(b);
+
+export function layoutLevels(rows, height, gap = 24) {
+  const capacity = Math.floor(height / gap);
+  if (capacity <= 0) return [];
+  const sorted = [...rows].sort(byRank).slice(0, capacity).sort((a,b) => a.y - b.y);
+  let bottom = gap / 2;
   return sorted.map((row,i) => {
-    const center = Math.min(Math.max(bottom,row.y),height-12-gap*(sorted.length-i-1));
+    const center = Math.min(Math.max(bottom,row.y),height-gap/2-gap*(sorted.length-i-1));
     bottom = center + gap;
     return {...row,center};
   });
@@ -518,12 +522,20 @@ export function chanOverlay(chart, series, format = String, renderLevels = () =>
           }
         }
         const rows = [];
-        for (const level of levels) {
+        const groups = new Map();
+        // Filter by visible time before combining, so a future alias cannot leak.
+        for (const level of [...levels].sort(byRank)) {
           const left = x(level.since), py = y(level.price);
           if (left == null || left > size.width || py == null || py < 0 || py > size.height) continue;
-          if (!rows.some(row => row.price === level.price)) {
-            rows.push({price:level.price, y:py, color:color(level), text:levelLabel(level) + ' ' + format(level.price)});
-          }
+          const key = level.price.toFixed(8);
+          if (!groups.has(key)) groups.set(key, {level, left, py, names:new Set()});
+          const group = groups.get(key);
+          group.left = Math.min(group.left, left);
+          group.names.add(levelLabel(level));
+        }
+        for (const {level, left, py, names} of groups.values()) {
+          rows.push({kind:level.kind, price:level.price, y:py, color:color(level),
+            text:[...names].join(' / ') + ' ' + format(level.price)});
           ctx.strokeStyle = color(level);
           ctx.lineWidth = 1;
           ctx.setLineDash([4, 4]);

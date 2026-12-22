@@ -64,6 +64,7 @@ const drawChan = chanOverlay(chart, candles, price, rows => {
   lastLevels = signature;
   levelRail.replaceChildren(...rows.map(row => {
     const tag = element('span', row.text);
+    tag.classList.toggle('merged', row.text.includes(' / '));
     tag.style.top = row.center + 'px';
     tag.style.color = row.color;
     return tag;

@@ -244,15 +244,6 @@ def price_structure(
             )
             if on_stroke:
                 on_stroke(tail, locked, local_zones[-1] if local_zones else None)
-        if local_zones:
-            z = local_zones[-1]
-            z["status"] = (
-                "broken_up"
-                if closes[-1] > z["zg"]
-                else "broken_down"
-                if closes[-1] < z["zd"]
-                else "active"
-            )
         levels = build_key_levels(local_zones, locked)
         strokes.extend(locked)
         if tail:
