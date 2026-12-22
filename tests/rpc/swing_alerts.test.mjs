@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  areaText, chanHint, chanSummary, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
@@ -753,4 +753,49 @@ test('retrospective checks count wick breaks but only publish completed horizons
   assert.deepEqual(review(signal, history, 4 * interval), { intact: false, change: null });
   assert.deepEqual(review(signal, history, 7 * interval), { intact: false, change: 25 });
   assert.equal(review(bottom, history, 7 * interval).intact, true);
+});
+
+test('confirmed points survive tail replacement without leaking future or opposite signals', () => {
+  const f = {stage:'fractal', side:'top', pivot_time:10, time:20, closed_at:30};
+  const point = {pivot_time:10, confirmed_at:30, side:'short', kind:'2S'};
+  const data = {seconds:10, closed_through:30, chan_price:{fractals:[f], strokes:[{start:0,end:20}]}};
+  const markers = (p, enabled=true) => chanMarkers({...data,chan_signals:[p]},false,'all',enabled);
+  assert.deepEqual(markers(point), [{...f,point}]);
+  assert.deepEqual(markers(point,false), []);
+  assert.deepEqual(markers({...point,confirmed_at:40}), []);
+  assert.deepEqual(markers({...point,side:'long'}), []);
+});
+
+test('Chan summary rejects stale or mismatched markets and reports comparable strength', () => {
+  for (const seconds of [300,900,3600,14400,86400]) {
+    const latest = {confirmed_at:seconds};
+    const data = {symbol:'ETHUSDT', timeframe:String(seconds), seconds, closed_through:2*seconds,
+      top_shorts:[], chan_signals:[latest,{confirmed_at:3*seconds}], chan_position:'broken_down'};
+    const summary = (now, symbol=data.symbol) => chanSummary(data,symbol,data.timeframe,now);
+    assert.deepEqual(summary(2*seconds), {latest,position:'中枢下',age:1});
+    assert.equal(summary(3*seconds), null);
+    assert.equal(summary(2*seconds,'BTCUSDT'), null);
+  }
+  const hint = chan_position => chanHint({chan_position,chan_price:{zones:[{zd:8,zg:10}]}}, String);
+  assert.match(hint('broken_down'), /ZD 8.*3S/);
+  assert.match(hint('broken_up'), /ZG 10.*3B/);
+  assert.equal(areaText(0),'0.00×');
+  assert.equal(areaText(null),'无法比较');
+});
+
+test('axis levels and selected invalidation appear only from confirmation onward', () => {
+  let primitive, to=10;
+  const update = chanOverlay({timeScale:()=>({getVisibleRange:()=>({to})})}, {
+    attachPrimitive(p) { primitive=p; p.attached({requestUpdate(){}}); }, priceToCoordinate:x=>x,
+  });
+  const geometry = {key_levels:[{kind:'zd', label:'ZD', price:8, since:15}]};
+  const labels = () => primitive.priceAxisViews().filter(v=>v.visible()).map(v=>v.text());
+  update(geometry,{levels:true},{confirmed_at:20,invalidation_price:9});
+  assert.deepEqual(labels(),[]);
+  to=15;
+  assert.deepEqual(labels(),['ZD 8']);
+  to=20;
+  assert.deepEqual(labels(),['ZD 8','失效 9']);
+  update(geometry,{levels:false});
+  assert.deepEqual(labels(),[]);
 });

@@ -7,7 +7,7 @@ from math import isfinite
 import ccxt
 import pandas as pd
 
-from freqtrade.strategy.chan_price import price_structure
+from freqtrade.strategy.chan_signals import chan_analysis
 from freqtrade.strategy.chan_structure import LOWER, SECONDS, chan_chart
 from freqtrade.strategy.price_action import WARMUP
 
@@ -67,8 +67,30 @@ def _aligned_means(bars: pd.DataFrame, timeframe: str, lower: dict) -> dict:
     return result
 
 
+def chan_snapshot(bars, timeframe, now, *, stroke_mode="new", chart=None):
+    """Shared by summary tiles, the chart and the opt-in notifier without sub-bar requests."""
+    interval = pd.Timedelta(seconds=SECONDS[timeframe])
+    closed = bars.loc[bars.date + interval <= now].tail(500)
+    if chart is None:
+        chart = chan_chart(closed, timeframe, as_of=now, breaches=False)
+    visible = closed.iloc[WARMUP:]
+    if "volume" in visible:
+        visible = visible.loc[visible.volume.gt(0)]
+    result = chan_analysis(visible, interval, now, chart["macd"], stroke_mode)
+    if visible.empty or visible.date.iloc[-1] + interval != now.floor(interval):
+        result["chan_price"]["key_levels"] = []
+        result["chan_position"] = "none"
+    return result
+
+
 def structure_snapshot(
-    symbol: str, timeframe: str, bars: pd.DataFrame, now: pd.Timestamp, *, breaches: bool = True
+    symbol: str,
+    timeframe: str,
+    bars: pd.DataFrame,
+    now: pd.Timestamp,
+    *,
+    breaches: bool = True,
+    stroke_mode="new",
 ) -> dict:
     """Only reading a current chart can request public sub-bars. History stays offline."""
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
@@ -81,10 +103,10 @@ def structure_snapshot(
             means = _aligned_means(closed, timeframe, lower)
         except (ccxt.BaseError, TypeError, ValueError, IndexError, OverflowError) as error:
             logger.warning("No %s confirmation for %s: %s", LOWER[timeframe], symbol, error)
+    chart = chan_chart(closed, timeframe, as_of=now, lower_means=means, breaches=breaches)
     return {
-        **chan_chart(closed, timeframe, as_of=now, lower_means=means, breaches=breaches),
-        # Match the first candle on the chart. Geometry uses only this timeframe.
-        "chan_price": price_structure(closed.iloc[WARMUP:], interval=interval, as_of=now),
+        **chart,
+        **chan_snapshot(closed, timeframe, now, stroke_mode=stroke_mode, chart=chart),
         "lower_timeframe": LOWER[timeframe],
         "lower_missing": len(closed) - len(means),
     }

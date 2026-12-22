@@ -68,7 +68,10 @@ def overlap(pivots: list[Pivot]) -> tuple[float, float] | None:
     """Three overlapping swings. A local range proxy, not a recursive Chan centre."""
     if len(pivots) < 4:
         return None
-    prices = [p.price for p in pivots[-4:]]
+    return _bounds([p.price for p in pivots[-4:]])
+
+
+def _bounds(prices):
     legs = list(pairwise(prices))
     lower, upper = max(map(min, legs)), min(map(max, legs))
     return (lower, upper) if lower < upper else None
@@ -77,7 +80,6 @@ def overlap(pivots: list[Pivot]) -> tuple[float, float] | None:
 class _Endpoint(NamedTuple):
     index: int  # Time in merged candles, not the raw row number.
     pivot: Pivot
-    first_seen: int  # Extending this endpoint must not change when the previous one locked.
 
 
 @dataclass
@@ -85,7 +87,7 @@ class _StrokeRun:
     ends: list[_Endpoint] = field(default_factory=list)
     skipped: float | None = None
 
-    def add(self, point: _Endpoint) -> bool:
+    def add(self, point: _Endpoint, mode: str) -> bool:
         """Return False if a fast reversal breaks the origin before a legal next leg."""
         if not self.ends:
             self.ends.append(point)
@@ -95,7 +97,7 @@ class _StrokeRun:
         if direction * (pivot.price - last.pivot.price) <= 0:
             return True
         if pivot.side == last.pivot.side:
-            self.ends[-1] = point._replace(first_seen=last.first_seen)
+            self.ends[-1] = point
             self.skipped = None
         elif self.skipped is not None and direction * (pivot.price - self.skipped) < 0:
             # A later, weaker fractal must not draw a leg through an earlier extreme.
@@ -105,80 +107,157 @@ class _StrokeRun:
             self.ends.append(point)
             self.skipped = None
         elif len(self.ends) > 1 and direction * (pivot.price - self.ends[-2].pivot.price) > 0:
-            return False
+            if mode == "classic":
+                return False
+            self.ends.append(point)
+            self.skipped = None
         else:
             self.skipped = pivot.price
         return True
 
 
-def _geometry(ends, times, strokes, zones, stopped_at=None):
-    """Only the last leg can extend. Freeze a zone's bounds on the third locked stroke."""
-    start = 0
-    active = None
-    for i, (a, b) in enumerate(pairwise(ends)):
-        locked = ends[i + 2].first_seen if i + 2 < len(ends) else stopped_at
-        left, right = times[a.pivot.at], times[b.pivot.at]
-        prices = float(a.pivot.price), float(b.pivot.price)
-        strokes.append(
-            {
-                "start": left,
-                "end": right,
-                "from_price": prices[0],
-                "to_price": prices[1],
-                "locked_at": locked,
-            }
-        )
-        if locked is None:
-            continue
-        if active:
-            if min(prices) < active["high"] and max(prices) > active["low"]:
-                active["end"] = right
-                continue
-            active = None
-            start = i
-        if i - start < 2:
-            continue
-        window = [p.pivot for p in ends[i - 2 : i + 2]]
-        bounds = overlap(window)
+def _extend_zone(locked, zones, start):
+    """Only a newly locked leg can grow a zone. Never rewrite its initial intersection."""
+    leg = locked[-1]
+    low, high = sorted((leg["from_price"], leg["to_price"]))
+    if zones and zones[-1]["end"] == leg["start"]:
+        z = zones[-1]
+        if low < z["zg"] and high > z["zd"]:
+            z["end"] = leg["end"]
+            for key, value in (("gg", high), ("dd", low)):
+                if (key == "gg" and value > z[key]) or (key == "dd" and value < z[key]):
+                    z[key] = value
+                    z[key + "_at"] = leg["locked_at"]
+            return start
+        z["status"] = "broken_up" if low >= z["zg"] else "broken_down"
+        start = len(locked) - 1
+    if len(locked) - start >= 3:
+        legs = locked[-3:]
+        prices = [legs[0]["from_price"], *(s["to_price"] for s in legs)]
+        bounds = _bounds(prices)
         if bounds:
-            active = {
-                "start": times[window[0].at],
-                "end": right,
-                "low": float(bounds[0]),
-                "high": float(bounds[1]),
-                "confirmed_at": locked,
-            }
-            zones.append(active)
+            zd, zg = bounds
+            known = leg["locked_at"]
+            zones.append(
+                dict(
+                    start=legs[0]["start"],
+                    end=leg["end"],
+                    low=zd,
+                    high=zg,
+                    zd=zd,
+                    zg=zg,
+                    gg=max(prices),
+                    dd=min(prices),
+                    status="active",
+                    confirmed_at=known,
+                    gg_at=known,
+                    dd_at=known,
+                )
+            )
+    return start
 
 
-def price_structure(candles: pd.DataFrame, *, interval: pd.Timedelta, as_of: pd.Timestamp) -> dict:
-    """Return immutable fractals and a separate, as-of drawing of strokes and overlaps."""
+def build_key_levels(zones, locked):
+    levels = []
+    if zones:
+        z = zones[-1]
+        for key in ("zg", "zd", "gg", "dd"):
+            levels.append(
+                dict(
+                    kind=key,
+                    label=key.upper(),
+                    price=z[key],
+                    since=z.get(key + "_at", z["confirmed_at"]),
+                )
+            )
+    for leg in locked[-2:]:
+        up = leg["to_price"] > leg["from_price"]
+        levels.append(
+            dict(
+                kind="last_top" if up else "last_bottom",
+                label="前高" if up else "前低",
+                price=leg["to_price"],
+                since=leg["locked_at"],
+            )
+        )
+    return levels
+
+
+def price_structure(
+    candles: pd.DataFrame,
+    *,
+    interval: pd.Timedelta,
+    as_of: pd.Timestamp,
+    stroke_mode="new",
+    on_stroke=None,
+) -> dict:
+    """Emit each accepted tail immediately, before a later extension can replace it."""
+    if stroke_mode not in ("classic", "new"):
+        raise ValueError("Unsupported stroke mode")
     bars = validated_bars(candles, last_open=as_of - interval, interval=interval)
-    events, strokes, zones = [], [], []
+    events, strokes, zones, levels = [], [], [], []
     seconds = int(interval.total_seconds())
     for _, group in bars.groupby(bars.date.diff().ne(interval).cumsum(), sort=False):
         times = [int(date.timestamp()) for date in group.date]
         closes = group.close.to_numpy()
         run = _StrokeRun()
+        locked, local_zones, start = [], [], 0
+        tail = None
         for index, t, pivot in _indexed_fractals(group.high, group.low):
             known = times[t] + seconds
-            events.append(
-                {
-                    "stage": "fractal",
-                    "side": pivot.side,
-                    "time": times[t],
-                    "closed_at": known,
-                    "price": float(closes[t]),
-                    "pivot_time": times[pivot.at],
-                    "extreme": float(pivot.price),
-                    "delay_bars": t - pivot.at,
-                }
+            event = dict(
+                stage="fractal",
+                side=pivot.side,
+                time=times[t],
+                closed_at=known,
+                price=float(closes[t]),
+                pivot_time=times[pivot.at],
+                extreme=float(pivot.price),
+                delay_bars=t - pivot.at,
             )
-            point = _Endpoint(index, pivot, known)
-            if not run.add(point):
-                # Keep the existing legs, but never bridge a too-short reversal or
-                # let a three-stroke box span the break.
-                _geometry(run.ends, times, strokes, zones, known)
+            events.append(event)
+            point = _Endpoint(index, pivot)
+            count = len(run.ends)
+            continuous = run.add(point, stroke_mode)
+            if tail and (not continuous or len(run.ends) > count):
+                tail["locked_at"] = known
+                locked.append(tail)
+                start = _extend_zone(locked, local_zones, start)
+                tail = None
+            if not continuous:
+                strokes.extend(locked)
+                zones.extend(local_zones)
+                locked, local_zones, start = [], [], 0
                 run = _StrokeRun([point])
-        _geometry(run.ends, times, strokes, zones)
-    return {"fractals": events, "strokes": strokes, "zones": zones}
+                continue
+            if len(run.ends) < 2 or run.ends[-1].pivot != pivot:
+                continue
+            prior = run.ends[-2]
+            tail = dict(
+                start=times[prior.pivot.at],
+                end=times[pivot.at],
+                from_price=float(prior.pivot.price),
+                to_price=float(pivot.price),
+                confirmed_at=known,
+                confirm_price=event["price"],
+                locked_at=None,
+            )
+            if on_stroke:
+                on_stroke(tail, locked, local_zones[-1] if local_zones else None)
+        if local_zones:
+            z = local_zones[-1]
+            z["status"] = (
+                "broken_up"
+                if closes[-1] > z["zg"]
+                else "broken_down"
+                if closes[-1] < z["zd"]
+                else "active"
+            )
+        levels = build_key_levels(local_zones, locked)
+        strokes.extend(locked)
+        if tail:
+            strokes.append(tail)
+        zones.extend(local_zones)
+    return dict(
+        fractals=events, strokes=strokes, zones=zones, key_levels=levels, stroke_mode=stroke_mode
+    )

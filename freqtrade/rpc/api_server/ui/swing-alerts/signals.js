@@ -383,6 +383,7 @@ export function chartSignals(data, mode, stage, side, overlay) {
 }
 
 export function chartLabel(s) {
+  if (s.point) return s.point.kind;
   return heading(s) + (s.pending ? ' · 未收盘' : s.grade === 'strong' ? ' ★' : '');
 }
 
@@ -428,15 +429,24 @@ export const views = {
 
 // Chart geometry is retrospective. Only the right-hand close confirms a fractal.
 // Never feed stroke endpoints or overlap boxes into alerts or outcome statistics.
-export function chanMarkers(data, all, side) {
+export function chanMarkers(data, all, side, showPoints = false) {
   const geometry = data?.chan_price;
   if (!geometry) return [];
   const endpoints = new Set(geometry.strokes.flatMap(s => [s.start, s.end]));
-  return geometry.fractals.filter(s =>
+  const points = new Map((showPoints ? data.chan_signals ?? [] : [])
+    .filter(p => p.confirmed_at <= data.closed_through)
+    .map(p => [p.pivot_time, p]));
+  return geometry.fractals.flatMap(s => {
+    const point = points.get(s.pivot_time);
+    const match = point && point.confirmed_at === s.closed_at &&
+      point.side === (s.side === 'top' ? 'short' : 'long');
+    const visible =
     s.stage === 'fractal' && s.pivot_time < s.time &&
     s.time + data.seconds === s.closed_at && s.closed_at <= data.closed_through &&
-    (all || !endpoints.size || endpoints.has(s.pivot_time)) &&
-    (side === 'all' || s.side === side));
+    (match || all || !endpoints.size || endpoints.has(s.pivot_time)) &&
+    (side === 'all' || s.side === side);
+    return visible ? [match ? { ...s, point } : s] : [];
+  });
 }
 
 // The first snapshot is history. Only a close observed across two snapshots
@@ -454,7 +464,29 @@ export function markersAt(alerts, time, confirmations) {
   return alerts.filter(s => s.stage === 'fractal' && s.time === time).concat(pivots);
 }
 
-export function chanOverlay(chart, series) {
+export const areaText = ratio => Number.isFinite(ratio) ? ratio.toFixed(2) + '×' : '无法比较';
+export const zoneText = status => ({
+  broken_up: '中枢上', broken_down: '中枢下', active: '中枢内',
+})[status] ?? '暂无中枢';
+
+export function chanSummary(data, symbol, tf, now) {
+  if (!shortSummary(data, symbol, tf, now) || !Array.isArray(data.chan_signals)) return null;
+  const latest = data.chan_signals.filter(p => p.confirmed_at <= data.closed_through).at(-1);
+  return { latest, position: zoneText(data.chan_position),
+    age: latest ? (data.closed_through - latest.confirmed_at) / data.seconds : null };
+}
+
+export function chanHint(data, format) {
+  const z = data?.chan_price?.zones.at(-1);
+  if (!z || data.chan_position === 'none') return '等待三笔固定并重叠';
+  if (data.chan_position === 'broken_down') return '反弹高点低于 ZD ' + format(z.zd) + '，观察 3S';
+  if (data.chan_position === 'broken_up') return '回踩低点高于 ZG ' + format(z.zg) + '，观察 3B';
+  return '观察收盘能否离开 ' + format(z.zd) + ' – ' + format(z.zg);
+}
+
+export function chanOverlay(chart, series, format = String) {
+  let levels = [], axisViews = [];
+  const color = level => ({ zg:'#ad4358', zd:'#087869', stop:'#ac580c' })[level.kind] ?? '#586d86';
   let graphic;
   let options;
   let redraw;
@@ -477,18 +509,42 @@ export function chanOverlay(chart, series) {
             ctx.strokeRect(left, top, right - left, bottom - top);
           }
         }
-        if (options.strokes) {
+        for (const level of levels) {
+          const left = x(level.since), py = y(level.price);
+          if (left == null || left > size.width || py == null || py < 0 || py > size.height) continue;
+          ctx.strokeStyle = color(level);
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(Math.max(0, left), py);
+          ctx.lineTo(size.width, py);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (options.strokes || options.power) {
           ctx.strokeStyle = '#3267a7';
           ctx.lineWidth = 1.6;
           for (const leg of graphic.strokes) {
             const left = x(leg.start), right = x(leg.end);
             const from = y(leg.from_price), to = y(leg.to_price);
             if ([left, right, from, to].includes(null) || right < 0 || left > size.width) continue;
-            ctx.setLineDash(leg.locked_at == null ? [5, 4] : []);
-            ctx.beginPath();
-            ctx.moveTo(left, from);
-            ctx.lineTo(right, to);
-            ctx.stroke();
+            if (options.strokes) {
+              ctx.setLineDash(leg.locked_at == null ? [5, 4] : []);
+              ctx.beginPath();
+              ctx.moveTo(left, from);
+              ctx.lineTo(right, to);
+              ctx.stroke();
+            }
+            if (options.power && Number.isFinite(leg.area_ratio) && right - left >= 42) {
+              const tx = (left + right) / 2, ty = (from + to) / 2 + (to < from ? -14 : 14);
+              const label = areaText(leg.area_ratio);
+              ctx.font = '600 11px "Segoe UI", sans-serif';
+              ctx.textAlign = 'center';
+              ctx.fillStyle = '#f1f6fd';
+              ctx.fillRect(tx - 21, ty - 11, 42, 15);
+              ctx.fillStyle = '#244d82';
+              ctx.fillText(label, tx, ty);
+            }
           }
         }
         ctx.restore();
@@ -499,8 +555,25 @@ export function chanOverlay(chart, series) {
   series.attachPrimitive({
     attached: ({ requestUpdate }) => { redraw = requestUpdate; },
     paneViews: () => [view],
+    priceAxisViews: () => axisViews,
   });
-  return (geometry, layers) => {
+  return (geometry, layers, selectedPoint) => {
+    levels = layers.levels ? [...(geometry?.key_levels ?? [])] : [];
+    if (geometry && layers.levels && selectedPoint) {
+      levels.push({ kind:'stop', label:'失效', price:selectedPoint.invalidation_price,
+        since:selectedPoint.confirmed_at });
+    }
+    // Coalesce equal prices only after each level is known in the visible window.
+    axisViews = levels.map((level, i) => ({
+      coordinate: () => series.priceToCoordinate(level.price) ?? -1,
+      text: () => level.label + ' ' + format(level.price),
+      textColor: () => 'white',
+      backColor: () => color(level),
+      visible: () => {
+        const end = chart.timeScale().getVisibleRange()?.to;
+        return end >= level.since && !levels.slice(0, i).some(l => l.price === level.price && l.since <= end);
+      },
+    }));
     graphic = geometry;
     options = layers;
     redraw();
@@ -532,7 +605,7 @@ export function alertOverlay(chart, series, formatPrice, formatTime) {
           if (x == null || x < 0 || x > size.width) continue;
           const top = signal.side === 'top';
           const dir = top ? -1 : 1;
-          const ink = signal.stage === 'short' ? '#7935b4' : signal.grade === 'turn' ? '#ad4c0c' :
+          const ink = signal.point ? (top ? '#bc3c36' : '#007563') : signal.stage === 'short' ? '#7935b4' : signal.grade === 'turn' ? '#ad4c0c' :
             ['watch', 'risk'].includes(signal.stage) ? '#a26706' : signal.stage === 'trend' ? '#235ec4' :
             top ? '#c93151' : '#007c66';
           const key = top ? 'high' : 'low';
@@ -670,7 +743,7 @@ export function alertOverlay(chart, series, formatPrice, formatTime) {
           ctx.lineWidth = focus ? 2 : 1.3;
           ctx.stroke();
           if (focus && formatTime) {
-            const text = heading(signal) + '确认 ' + formatTime(signal.closed_at);
+            const text = chartLabel(signal) + '确认 ' + formatTime(signal.closed_at);
             placeLabel(signal, x, y, ink, focus, [text], true);
           }
         }
@@ -679,13 +752,13 @@ export function alertOverlay(chart, series, formatPrice, formatTime) {
         for (const { left, cy, w, text, focus, ink, signal } of labels) {
           ctx.beginPath();
           ctx.roundRect(left, cy - 9, w, 18, 7);
-          ctx.fillStyle = focus ? ink : 'white';
+          ctx.fillStyle = focus || signal.point ? ink : 'white';
           ctx.fill();
           ctx.strokeStyle = ink;
           if (signal.pending || signal.referenceOnly) ctx.setLineDash([3, 2]);
           ctx.stroke();
           if (signal.pending || signal.referenceOnly) ctx.setLineDash([]);
-          ctx.fillStyle = focus ? 'white' : ink;
+          ctx.fillStyle = focus || signal.point ? 'white' : ink;
           ctx.fillText(text, left + w / 2, cy + 0.5);
         }
       });
@@ -708,6 +781,7 @@ export function alertOverlay(chart, series, formatPrice, formatTime) {
     items = alerts.map(s => ({ ...s, index: positions.get(markerTime(s)) }))
       .filter(s => s.index != null)
       .sort((a, b) => Number(keyOf(b) === activeKey) - Number(keyOf(a) === activeKey) ||
+        Number(!!b.point) - Number(!!a.point) ||
         Number(!!a.referenceOnly) - Number(!!b.referenceOnly) ||
         Number(prominent.has(keyOf(b))) - Number(prominent.has(keyOf(a))) ||
         Number(a.stage === 'watch') - Number(b.stage === 'watch') || b.time - a.time);

@@ -23,10 +23,23 @@ header, .toolbar, .aside-head, .row, #toast { justify-content: space-between; }
 header { background: white; padding: 14px clamp(14px, 3vw, 54px); border-bottom: 1px solid var(--border); }
 .brand { gap: 10px; }
 #chart-types { margin-left: 4px; }
-.chan-view :is(#shorts, #lab, #sound, #desktop, #band-strip, #risk-strip, #modes, #stages) { display: none; }
+.chan-view :is(#lab, #sound, #desktop, #band-strip, #risk-strip, #modes, #stages) { display: none; }
 #chan-tools, #chan-key { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; color: #536675; }
 #chan-tools b { margin-right: 4px; }
-#chan-tools button { padding: 4px 9px; }
+#chan-tools button, #stroke-mode { padding: 4px 8px; }
+#chan-location { margin: 0 16px 6px; padding: 7px 10px; border-left: 3px solid #427e91; background: #f4f8f9; }
+#chan-state, #chan-levels { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 14px; font-size: 12px; }
+#chan-state strong { font-size: 13px; }
+#chan-state button { color: #204d69; padding: 0; background: none; border: none; text-decoration: underline; }
+#chan-levels { color: #485e71; }
+#chan-levels:not(:empty) { margin-top: 3px; }
+.chan-view #short-grid button[aria-pressed="true"] { background: #edf6fa; border-color: #739eb2; }
+.chan-view #short-grid b span { color: #405b71; }
+.chan-view #short-grid small span[data-side="short"] { color: var(--down); font-weight: 650; }
+.chan-view #short-grid small span[data-side="long"] { color: var(--up); font-weight: 650; }
+.chan-view #short-grid small { font-size: 12px; }
+.chan-view #short-grid small span:first-child { white-space: nowrap; }
+.chan-view #short-grid small span:last-child { font-size: 11px; }
 #chan-tools [aria-pressed="true"] { background: #e9f1fc; color: #27568b; border-color: #c2d7ef; }
 #chan-key { margin: 3px 18px 9px; column-gap: 16px; }
 #chan-key span { display: inline-flex; align-items: center; gap: 5px; }
@@ -235,7 +248,7 @@ a { color: inherit; }
   #inspector { padding: 14px; }
 }
 @media (max-width: 640px) {
-  #band-strip, #risk-strip, #chan-confirmation { margin-inline: 9px; gap: 5px; }
+  #band-strip, #risk-strip, #chan-confirmation, #chan-location { margin-inline: 9px; gap: 5px; }
   #method, #risk-levels > span:last-child { margin-left: 0; }
   #band-values, #risk-levels { gap: 3px 9px; }
   header { padding: 12px; gap: 10px; }

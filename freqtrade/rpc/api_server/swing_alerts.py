@@ -13,7 +13,7 @@ from starlette.responses import FileResponse
 from freqtrade.data.converter import ohlcv_to_dataframe
 from freqtrade.enums import CandleType, RunMode
 from freqtrade.rpc.api_server.deps import get_rpc_optional
-from freqtrade.rpc.chan_market import structure_snapshot
+from freqtrade.rpc.chan_market import chan_snapshot, structure_snapshot
 from freqtrade.rpc.rpc import RPC
 from freqtrade.rpc.swing_annotations import is_swing_market
 from freqtrade.rpc.swing_research import research_snapshot
@@ -108,6 +108,7 @@ def snapshot(
     *,
     breaches: bool = True,
     short_only: bool = False,
+    stroke_mode: Literal["new", "classic"] = "new",
 ) -> dict:
     bars = validated_market_bars(symbol, rows, now, timeframe)
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
@@ -124,6 +125,9 @@ def snapshot(
     }
     # The other four summary tiles need no sub-bars, oscillators or raw history.
     if short_only:
+        if structure:
+            chan = chan_snapshot(bars, timeframe, now, stroke_mode=stroke_mode)
+            base.update(chan_signals=chan["chan_signals"][-1:], chan_position=chan["chan_position"])
         return base
     preview = None
     if timeframe == "4h" and not pending.empty:
@@ -136,7 +140,9 @@ def snapshot(
         }
     return {
         **(
-            structure_snapshot(symbol, timeframe, bars, now, breaches=breaches)
+            structure_snapshot(
+                symbol, timeframe, bars, now, breaches=breaches, stroke_mode=stroke_mode
+            )
             if structure or timeframe != "4h"
             else {}
         ),
@@ -170,6 +176,7 @@ def monitor_snapshot(
     *,
     breaches: bool = True,
     short_only: bool = False,
+    stroke_mode: Literal["new", "classic"] = "new",
 ) -> dict:
     """Use the paper bot's actual closed candles. Only fetch the live bar separately."""
     if timeframe != "4h":
@@ -179,8 +186,10 @@ def monitor_snapshot(
             rows,
             pd.Timestamp(dt_now()),
             timeframe,
+            structure=structure,
             breaches=breaches,
             short_only=short_only,
+            stroke_mode=stroke_mode,
         )
     pair = symbol.removesuffix("USDT") + "/USDT:USDT"
     bot = rpc._freqtrade if rpc is not None else None
@@ -198,6 +207,7 @@ def monitor_snapshot(
             structure=structure,
             breaches=breaches,
             short_only=short_only,
+            stroke_mode=stroke_mode,
         )
 
     live = public_klines(symbol, limit=2)
@@ -219,6 +229,7 @@ def monitor_snapshot(
         structure=structure,
         breaches=breaches,
         short_only=short_only,
+        stroke_mode=stroke_mode,
     )
     result["paper_bot"] = {
         "state": str(bot.state),
@@ -237,11 +248,18 @@ def swing_alerts(
     rpc: RPC | None = Depends(get_rpc_optional),
     breaches: bool = True,
     short_only: bool = False,
+    stroke_mode: Literal["new", "classic"] = "new",
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
         return monitor_snapshot(
-            symbol, rpc, timeframe, structure, breaches=breaches, short_only=short_only
+            symbol,
+            rpc,
+            timeframe,
+            structure,
+            breaches=breaches,
+            short_only=short_only,
+            stroke_mode=stroke_mode,
         )
     except ccxt.BadSymbol as error:
         raise HTTPException(404, "币安 U 本位合约中未找到这个代码。") from error

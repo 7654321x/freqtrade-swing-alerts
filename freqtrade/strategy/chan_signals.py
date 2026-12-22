@@ -1,0 +1,130 @@
+"""Causal Chan observations. The price engine alone decides where each leg ends."""
+
+from freqtrade.strategy.chan_price import price_structure
+
+
+KINDS = frozenset(f"{n}{side}" for n in range(1, 4) for side in "SB")
+
+
+def stroke_macd_area(leg, macd, seconds):
+    """Inclusive endpoints. No partial sums across warm-up, holes or unclosed candles."""
+    start, end = leg["start"], leg["end"]
+    if start >= end or end + seconds > leg["confirmed_at"]:
+        return None, None
+    up = leg["to_price"] > leg["from_price"]
+    area = 0.0
+    difs = []
+    for t in range(start, end + 1, seconds):
+        if t not in macd:
+            return None, None
+        dif, _, hist = macd[t]
+        area += max(0.0, hist if up else -hist)
+        difs.append(dif)
+    return area, (max if up else min)(difs)
+
+
+def _ratio(current, reference):
+    area = reference.get("macd_area")
+    return current["macd_area"] / area if area and current["macd_area"] is not None else None
+
+
+def classify(leg, locked, zone, retrace_extreme):
+    """Use the zone known at this close, never the last zone of a finished chart."""
+    if len(locked) < 2:
+        return None
+    same, prev = locked[-2:]
+    up = leg["to_price"] > leg["from_price"]
+    sign = 1 if up else -1
+    suffix = "S" if up else "B"
+    price = leg["to_price"]
+    if zone and zone["confirmed_at"] <= leg["confirmed_at"]:
+        line = zone["zd" if up else "zg"]
+        if (
+            sign * (prev["from_price"] - line) >= 0
+            and sign * (prev["to_price"] - line) < 0
+            and sign * (retrace_extreme - line) < 0
+        ):
+            return "3" + suffix, line
+        edge = zone["gg" if up else "dd"]
+        boundary = zone["zg" if up else "zd"]
+        if sign * (price - edge) > 0 and sign * (leg["from_price"] - boundary) <= 0:
+            # Reference the inbound leg, not a later swing inside the range.
+            entry = next(
+                (
+                    s
+                    for s in reversed(locked)
+                    if s["end"] <= zone["start"]
+                    and sign * (s["to_price"] - s["from_price"]) > 0
+                    and min(s["from_price"], s["to_price"]) < zone["zg"]
+                    and max(s["from_price"], s["to_price"]) > zone["zd"]
+                ),
+                None,
+            )
+            if entry:
+                ratio = _ratio(leg, entry)
+                dif = leg["dif_extreme"]
+                ref = entry["dif_extreme"]
+                if (ratio is not None and ratio < 1) or (
+                    dif is not None and ref is not None and sign * (dif - ref) < 0
+                ):
+                    leg["area_ratio"] = ratio
+                    leg["reference_end"] = entry["end"]
+                    return "1" + suffix, price
+    broke_origin = sign * (prev["to_price"] - same["from_price"]) < 0
+    if (same.get("kind") == "1" + suffix or broke_origin) and sign * (price - same["to_price"]) < 0:
+        return "2" + suffix, same["to_price"]
+    return None
+
+
+def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new"):
+    seconds = int(interval.total_seconds())
+    macd = {t: values for t, *values in macd_rows if t + seconds <= as_of.timestamp()}
+    extremes = {
+        int(b.date.timestamp()): (b.high, b.low)
+        for b in bars.itertuples()
+        if b.date + interval <= as_of
+    }
+    signals = []
+    emitted = set()
+
+    def observe(leg, locked, zone):
+        # Only the provisional tail can change. Copy every emitted decision.
+        up = leg["to_price"] > leg["from_price"]
+        leg["macd_area"], leg["dif_extreme"] = stroke_macd_area(leg, macd, seconds)
+        leg["area_ratio"] = _ratio(leg, locked[-2]) if len(locked) >= 2 else None
+        leg["reference_end"] = locked[-2]["end"] if len(locked) >= 2 else None
+        prices = (
+            extremes[t][0 if up else 1]
+            for t in range(leg["start"] + seconds, leg["confirmed_at"], seconds)
+        )
+        decision = classify(leg, locked, zone, (max if up else min)(prices))
+        if not decision:
+            return
+        kind, invalidation = decision
+        leg["kind"] = kind
+        # A tail extension is not a second first-retest opportunity.
+        key = leg["start"], kind
+        if key in emitted:
+            return
+        emitted.add(key)
+        signals.append(
+            dict(
+                kind=kind,
+                side="short" if up else "long",
+                pivot_time=leg["end"],
+                extreme=leg["to_price"],
+                confirmed_at=leg["confirmed_at"],
+                confirm_price=leg["confirm_price"],
+                invalidation_price=invalidation,
+                area_ratio=leg["area_ratio"],
+                reference_end=leg["reference_end"],
+            )
+        )
+
+    geometry = price_structure(
+        bars, interval=interval, as_of=as_of, stroke_mode=stroke_mode, on_stroke=observe
+    )
+    position = "none"
+    if any(level["kind"] == "zg" for level in geometry["key_levels"]):
+        position = geometry["zones"][-1]["status"]
+    return {"chan_price": geometry, "chan_signals": signals, "chan_position": position}

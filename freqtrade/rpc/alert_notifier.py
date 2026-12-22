@@ -24,6 +24,8 @@ from freqtrade.rpc.api_server.swing_alerts import (
     public_klines,
     validated_market_bars,
 )
+from freqtrade.rpc.chan_market import chan_snapshot
+from freqtrade.strategy.chan_signals import KINDS
 from freqtrade.strategy.chan_structure import LOWER, SECONDS
 from freqtrade.util import dt_now
 
@@ -58,7 +60,41 @@ def iso_time(timestamp):
     return datetime.fromtimestamp(timestamp, UTC).isoformat().replace("+00:00", "Z")
 
 
-def market_events(symbol: str, timeframe: str) -> list[AlertEvent]:
+def chan_kinds(raw):
+    kinds = frozenset(part.strip().upper() for part in raw.split(",") if part.strip())
+    if kinds - KINDS:
+        raise ValueError("Invalid ALERT_CHAN_SIGNALS")
+    return kinds
+
+
+def chan_events(symbol, timeframe, bars, now, enabled):
+    through = int(bars.date.iloc[-1].timestamp())
+    if not enabled or not 0 <= now.timestamp() - through <= CONFIRM_TTL:
+        return []
+    events = []
+    for s in chan_snapshot(bars, timeframe, now)["chan_signals"]:
+        kind = s["kind"]
+        if kind not in enabled or s["confirmed_at"] != through:
+            continue
+        ratio = "不足" if s["area_ratio"] is None else f"{s['area_ratio']:.2f} 倍"
+        summary = (
+            f"缠论 {kind} · {iso_time(through)} 收盘 · 极值 {s['extreme']:.12g}"
+            f" · 力度比 {ratio} · 参考失效位 {s['invalidation_price']:.12g}"
+        )
+        events.append(
+            AlertEvent(
+                symbol,
+                timeframe,
+                "chan_" + kind,
+                iso_time(through - SECONDS[timeframe]),
+                s["confirm_price"],
+                summary,
+            )
+        )
+    return events
+
+
+def market_events(symbol: str, timeframe: str, enabled=frozenset()) -> list[AlertEvent]:
     rows = public_klines(symbol, timeframe=timeframe)
     now = pd.Timestamp(dt_now())
     bars = validated_market_bars(symbol, rows, now, timeframe)
@@ -98,6 +134,7 @@ def market_events(symbol: str, timeframe: str) -> list[AlertEvent]:
                 summary,
             )
         )
+    events.extend(chan_events(symbol, timeframe, bars, now, enabled))
     return events
 
 
@@ -254,12 +291,12 @@ def dispatch_events(
     return sent, failed
 
 
-def poll(symbols, store, channels):
+def poll(symbols, store, channels, enabled=frozenset()):
     scanned = sent = failed = 0
     for symbol in symbols:
         for timeframe in reversed(LOWER):
             try:
-                events = market_events(symbol, timeframe)
+                events = market_events(symbol, timeframe, enabled)
                 scanned += 1
             except Exception as exc:
                 logger.error("Scan failed for %s %s (%s)", symbol, timeframe, type(exc).__name__)
@@ -283,6 +320,10 @@ def main(argv=None):
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        enabled = chan_kinds(os.getenv("ALERT_CHAN_SIGNALS", ""))
+    except ValueError as exc:
+        parser.error(str(exc))
     raw = os.getenv("ALERT_SYMBOLS", "BTCUSDT,ETHUSDT").upper()
     symbols = list(dict.fromkeys(re.split(r"[,\s]+", raw.strip())))
     if not all(re.fullmatch(r"[A-Z0-9]{1,20}USDT", s) for s in symbols) or args.interval <= 0:
@@ -299,7 +340,7 @@ def main(argv=None):
         )
         try:
             while True:
-                scanned, sent, failed = poll(symbols, store, channels)
+                scanned, sent, failed = poll(symbols, store, channels, enabled)
                 if args.once or failed:
                     logger.info("Scanned %d, delivered %d, failures %d", scanned, sent, failed)
                 if args.once:

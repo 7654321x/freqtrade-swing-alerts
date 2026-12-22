@@ -15,6 +15,7 @@ services:
     build: .
     command: ["python", "scripts/run_alert_notifier.py"]
     environment:
+      ALERT_CHAN_SIGNALS: "${ALERT_CHAN_SIGNALS:-}"
       ALERT_SYMBOLS: "${ALERT_SYMBOLS:-BTCUSDT,ETHUSDT}"
       ALERT_WEBHOOK_URL: "${ALERT_WEBHOOK_URL:-}"
       ALERT_WEBHOOK_FORMAT: "${ALERT_WEBHOOK_FORMAT:-auto}"

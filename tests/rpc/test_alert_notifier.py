@@ -19,6 +19,54 @@ EVENT = alerts.AlertEvent("BTCUSDT", "4h", "confirmed_top", "2026-01-01T00:00:00
 
 
 class AlertTests(TestCase):
+    @patch.object(alerts, "chan_snapshot")
+    def test_chan_opt_in_exact_close_ttl_and_delivery(self, snapshot):
+        self.assertEqual(alerts.chan_kinds(""), frozenset())
+        with self.assertRaises(ValueError):
+            alerts.chan_kinds("3S,4B")
+        enabled = alerts.chan_kinds("1s, 3S")
+        now = pd.Timestamp("2026-01-01", tz="UTC")
+        bars = pd.DataFrame({"date": [now]})
+        self.assertEqual(alerts.chan_events("BTCUSDT", "5m", bars, now, set()), [])
+        snapshot.assert_not_called()
+        sender = Mock()
+        with closing(alerts.AlertDedupStore(self.path)) as store:
+            for tf, step in SECONDS.items():
+                t = int(now.timestamp())
+                row = dict(
+                    kind="3S",
+                    confirmed_at=t,
+                    confirm_price=85,
+                    extreme=87,
+                    area_ratio=0.58,
+                    invalidation_price=90,
+                )
+                snapshot.return_value = {
+                    "chan_signals": [
+                        row,
+                        dict(row, kind="1B"),
+                        dict(row, confirmed_at=t - step),
+                        dict(row, confirmed_at=t + step),
+                    ]
+                }
+                events = alerts.chan_events("BTCUSDT", tf, bars, now, enabled)
+                (event,) = events
+                self.assertEqual(
+                    (event.event_type, event.bar_time, event.price),
+                    ("chan_3S", alerts.iso_time(t - step), 85),
+                )
+                self.assertIn("0.58", event.text)
+                self.assertIn("参考失效位 90", event.text)
+                self.assertEqual(
+                    alerts.dispatch_events(events * 2, store, {"webhook": sender}), (1, 0)
+                )
+                self.assertFalse(
+                    alerts.chan_events(
+                        "BTCUSDT", tf, bars, now + pd.Timedelta(seconds=181), enabled
+                    )
+                )
+        self.assertEqual(sender.call_count, len(SECONDS))
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)

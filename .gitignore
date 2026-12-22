@@ -205,6 +205,7 @@ docker-compose-*.yml
 !/tests/rpc/test_chan_market.py
 !/tests/strategy/test_swing*.py
 !/tests/strategy/test_chan_structure.py
+!/tests/strategy/test_chan_signals.py
 !/tests/strategy/test_check_swing_alerts.py
 !/tests/strategy/test_price_action.py
 

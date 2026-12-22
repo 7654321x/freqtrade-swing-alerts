@@ -6,10 +6,13 @@ import pandas as pd
 from fastapi.testclient import TestClient
 
 from freqtrade.enums import CandleType
+from freqtrade.rpc.api_server.swing_alerts import snapshot
 from freqtrade.rpc.chan_market import _aligned_means, _lower_bars, structure_snapshot
 from freqtrade.rpc.swing_annotations import swing_annotations
 from freqtrade.strategy.chan_structure import LOWER, SECONDS
+from freqtrade.strategy.price_action import WARMUP
 from swing_viewer import app
+from tests.strategy.test_chan_signals import sample
 from tests.strategy.test_chan_structure import path
 
 
@@ -25,6 +28,34 @@ def microbars(bars, tf):
 
 
 class ChanMarketTests(TestCase):
+    def test_chan_summary_and_full_chart_agree_across_modes_and_timeframes(self):
+        for tf in LOWER:
+            seconds = SECONDS[tf]
+            bars, step, _ = sample(seconds=seconds)
+            prices = [103] * WARMUP + list(bars.close)
+            now = bars.date.iloc[0] + step * len(prices)
+            rows = [
+                [int((bars.date.iloc[0] + step * i).timestamp()) * 1000, p, p + 0.1, p - 0.1, p, 1]
+                for i, p in enumerate(prices)
+            ]
+            rows.append([int(now.timestamp()) * 1000, 100, 900, 1, 100, 50])
+            for mode in ("classic", "new"):
+                with patch("freqtrade.rpc.chan_market._lower_bars", return_value={}) as lower:
+                    summary = snapshot(
+                        "ETHUSDT", rows, now, tf, True, short_only=True, stroke_mode=mode
+                    )
+                    lower.assert_not_called()
+                    full = snapshot("ETHUSDT", rows, now, tf, True, stroke_mode=mode)
+                self.assertTrue(full["chan_signals"])
+                self.assertEqual(summary["chan_signals"], full["chan_signals"][-1:])
+                self.assertEqual(summary["chan_position"], full["chan_position"])
+                self.assertEqual(full["chan_price"]["stroke_mode"], mode)
+                self.assertNotIn("candles", summary)
+                self.assertTrue(
+                    all(s["confirmed_at"] <= now.timestamp() for s in full["chan_signals"])
+                )
+                self.assertTrue(all(v["price"] < 900 for v in full["chan_price"]["key_levels"]))
+
     def test_macd_is_separate_from_the_original_indicator_columns(self):
         bars = path("15m", [(101, 106, 98, 105)] * 15)
         now = bars.date.iloc[-1]
