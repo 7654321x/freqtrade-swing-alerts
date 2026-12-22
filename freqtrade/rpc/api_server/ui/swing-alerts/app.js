@@ -1,6 +1,6 @@
 import { CandlestickSeries, HistogramSeries, LineSeries, LineStyle, createChart } from './chart.mjs';
 import {
-  areaText, chanHint, chanSummary, levelLabel, zoneText,
+  areaText, chanSummary,
   alertOverlay, chanMarkers, chanOverlay, chartLabel, followUp, freshCloses, heading, modeAlerts,
   labelPrice, liveMove, macdColor, markersAt, markerTime, newChanFractals, pattern, pendingAlert,
   divergencePoints, duration, filterSignals, icon, isStructure, keyOf, momentumNote, pollDelay, review,
@@ -579,35 +579,6 @@ function explainStructure(s) {
   byId('follow').textContent = origin + ' 收盘的 K 线 · ' + location + zone;
 }
 
-function chanLocation() {
-  const box = byId('chan-location');
-  box.hidden = !inChan || !data?.chan_price;
-  const state = byId('chan-state'), levels = byId('chan-levels');
-  state.replaceChildren();
-  levels.replaceChildren();
-  if (box.hidden) return;
-  const latest = data.chan_signals?.at(-1);
-  state.append(element('strong', '最新收盘 · ' + zoneText(data.chan_position)));
-  if (chanLayers.points && latest) {
-    const button = element('button', '最近 ' + latest.kind + ' · ' + stamp(latest.confirmed_at) +
-      ' 确认 ' + price(latest.confirm_price));
-    button.onclick = () => {
-      if (chanSide !== 'all') byId('filters').querySelector('[data-side="all"]').click();
-      const match = visibleAlerts().find(s => s.point === latest);
-      if (match) inspect(match, true);
-    };
-    state.append(button, element('span', '参考失效 ' + price(latest.invalidation_price)));
-  }
-  if (chanLayers.points) state.append(element('span', chanHint(data, price)));
-  if (chanLayers.levels) {
-    for (const level of data.chan_price.key_levels ?? []) {
-      const tag = element('span', levelLabel(level) + ' ' + price(level.price));
-      tag.title = stamp(level.since) + ' 起可知 · 北京时间';
-      levels.append(tag);
-    }
-  }
-}
-
 function showConfirmation(s) {
   const strip = byId('chan-confirmation');
   strip.hidden = !inChan || s?.stage !== 'fractal' || (!chanLayers.confirm && !s.point && !chanLayers.power);
@@ -738,7 +709,6 @@ function historyList(reset = false) {
   const list = byId('history');
   const alerts = visibleAlerts().reverse();
   updateSummary(alerts);
-  chanLocation();
   const scroll = reset ? 0 : list.scrollTop;
   const buttons = alerts.map(s => {
     const button = element('button', '');
@@ -1034,7 +1004,6 @@ for (const button of byId('chan-tools').querySelectorAll('button')) {
     byId('confirm-key').hidden = !chanLayers.confirm;
     if (layer === 'all' || layer === 'points') historyList();
     else {
-      chanLocation();
       showConfirmation(selected);
       drawAlerts();
     }
@@ -1174,7 +1143,6 @@ function changeMarket(locate = false) {
   byId('quality').hidden = true;
   tellHost('state', { text: '切换行情中', state: '', reset: true });
   data = selected = hover = null;
-  chanLocation();
   byId('chart').classList.remove('has-levels');
   drawChan(null, chanLayers);
   byId('chan-count').textContent = byId('chan-note').textContent = '';

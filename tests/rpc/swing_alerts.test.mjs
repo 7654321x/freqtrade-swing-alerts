@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  areaText, chanHint, chanSummary, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  areaText, chanSummary, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
@@ -776,9 +776,6 @@ test('Chan summary rejects stale or mismatched markets and reports comparable st
     assert.equal(summary(3*seconds), null);
     assert.equal(summary(2*seconds,'BTCUSDT'), null);
   }
-  const hint = chan_position => chanHint({chan_position,chan_price:{zones:[{zd:8,zg:10}]}}, String);
-  assert.match(hint('broken_down'), /中枢下沿 8.*3S/);
-  assert.match(hint('broken_up'), /中枢上沿 10.*3B/);
   assert.equal(areaText(0),'0.00×');
   assert.equal(areaText(null),'无法比较');
 });
@@ -810,6 +807,13 @@ test('axis levels and selected invalidation appear only from confirmation onward
 test('price rail separates clustered labels and stays inside the main pane', () => {
   assert.deepEqual(layoutLevels([99,1,98,2].map(y=>({y})),100).map(r=>r.center),[12,36,64,88]);
   assert.deepEqual(layoutLevels([{y:1},{y:2}],40),[]);
+});
+
+test('Chan chart keeps confirmation controls without a duplicate zone summary', () => {
+  const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="chan-(location|state|levels)"/);
+  assert.match(html, /id="chan-confirmation"/);
+  assert.match(html, /data-layer="levels"/);
 });
 
 test('Chinese zone labels leave trading signals and other price levels unchanged', () => {

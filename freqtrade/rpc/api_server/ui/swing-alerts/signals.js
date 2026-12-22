@@ -479,13 +479,6 @@ export function chanSummary(data, symbol, tf, now) {
 const zoneLabels = { zg:'中枢上沿', zd:'中枢下沿', gg:'中枢最高价', dd:'中枢最低价' };
 export const levelLabel = level => zoneLabels[level.kind] ?? level.label;
 
-export function chanHint(data, format) {
-  const z = data?.chan_price?.zones.at(-1);
-  if (!z || data.chan_position === 'none') return '等待三笔固定并重叠';
-  if (data.chan_position === 'broken_down') return '反弹高点低于中枢下沿 ' + format(z.zd) + '，观察 3S';
-  if (data.chan_position === 'broken_up') return '回踩低点高于中枢上沿 ' + format(z.zg) + '，观察 3B';
-  return '观察收盘能否离开 ' + format(z.zd) + ' – ' + format(z.zg);
-}
 
 export function layoutLevels(rows, height) {
   const sorted = [...rows].sort((a,b) => a.y - b.y);
