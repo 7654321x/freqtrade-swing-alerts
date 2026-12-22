@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  areaText, chanHint, chanSummary, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  areaText, chanHint, chanSummary, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
@@ -777,8 +777,8 @@ test('Chan summary rejects stale or mismatched markets and reports comparable st
     assert.equal(summary(2*seconds,'BTCUSDT'), null);
   }
   const hint = chan_position => chanHint({chan_position,chan_price:{zones:[{zd:8,zg:10}]}}, String);
-  assert.match(hint('broken_down'), /ZD 8.*3S/);
-  assert.match(hint('broken_up'), /ZG 10.*3B/);
+  assert.match(hint('broken_down'), /中枢下沿 8.*3S/);
+  assert.match(hint('broken_up'), /中枢上沿 10.*3B/);
   assert.equal(areaText(0),'0.00×');
   assert.equal(areaText(null),'无法比较');
 });
@@ -793,9 +793,16 @@ test('axis levels and selected invalidation appear only from confirmation onward
   update(geometry,{levels:true},{confirmed_at:20,invalidation_price:9});
   assert.deepEqual(labels(),[]);
   to=15;
-  assert.deepEqual(labels(),['ZD 8']);
+  assert.deepEqual(labels(),['中枢下沿 8']);
   to=20;
-  assert.deepEqual(labels(),['ZD 8','失效 9']);
+  assert.deepEqual(labels(),['中枢下沿 8','失效 9']);
   update(geometry,{levels:false});
   assert.deepEqual(labels(),[]);
+});
+
+test('Chinese zone labels leave trading signals and other price levels unchanged', () => {
+  assert.deepEqual(['zg','zd','gg','dd'].map(kind=>levelLabel({kind,label:kind.toUpperCase()})),
+    ['中枢上沿','中枢下沿','中枢最高价','中枢最低价']);
+  assert.equal(levelLabel({kind:'high',label:'前高'}),'前高');
+  for (const kind of ['1S','2S','3S','1B','2B','3B']) assert.equal(chartLabel({point:{kind}}),kind);
 });

@@ -1,6 +1,6 @@
 import { CandlestickSeries, HistogramSeries, LineSeries, LineStyle, createChart } from './chart.mjs';
 import {
-  areaText, chanHint, chanSummary, zoneText,
+  areaText, chanHint, chanSummary, levelLabel, zoneText,
   alertOverlay, chanMarkers, chanOverlay, chartLabel, followUp, freshCloses, heading, modeAlerts,
   labelPrice, liveMove, macdColor, markersAt, markerTime, newChanFractals, pattern, pendingAlert,
   divergencePoints, duration, filterSignals, icon, isStructure, keyOf, momentumNote, pollDelay, review,
@@ -587,7 +587,7 @@ function chanLocation() {
   if (chanLayers.points) state.append(element('span', chanHint(data, price)));
   if (chanLayers.levels) {
     for (const level of data.chan_price.key_levels ?? []) {
-      const tag = element('span', level.label + ' ' + price(level.price));
+      const tag = element('span', levelLabel(level) + ' ' + price(level.price));
       tag.title = stamp(level.since) + ' 起可知 · 北京时间';
       levels.append(tag);
     }

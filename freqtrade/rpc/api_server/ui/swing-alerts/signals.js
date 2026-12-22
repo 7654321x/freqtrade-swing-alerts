@@ -476,11 +476,14 @@ export function chanSummary(data, symbol, tf, now) {
     age: latest ? (data.closed_through - latest.confirmed_at) / data.seconds : null };
 }
 
+const zoneLabels = { zg:'中枢上沿', zd:'中枢下沿', gg:'中枢最高价', dd:'中枢最低价' };
+export const levelLabel = level => zoneLabels[level.kind] ?? level.label;
+
 export function chanHint(data, format) {
   const z = data?.chan_price?.zones.at(-1);
   if (!z || data.chan_position === 'none') return '等待三笔固定并重叠';
-  if (data.chan_position === 'broken_down') return '反弹高点低于 ZD ' + format(z.zd) + '，观察 3S';
-  if (data.chan_position === 'broken_up') return '回踩低点高于 ZG ' + format(z.zg) + '，观察 3B';
+  if (data.chan_position === 'broken_down') return '反弹高点低于中枢下沿 ' + format(z.zd) + '，观察 3S';
+  if (data.chan_position === 'broken_up') return '回踩低点高于中枢上沿 ' + format(z.zg) + '，观察 3B';
   return '观察收盘能否离开 ' + format(z.zd) + ' – ' + format(z.zg);
 }
 
@@ -566,7 +569,7 @@ export function chanOverlay(chart, series, format = String) {
     // Coalesce equal prices only after each level is known in the visible window.
     axisViews = levels.map((level, i) => ({
       coordinate: () => series.priceToCoordinate(level.price) ?? -1,
-      text: () => level.label + ' ' + format(level.price),
+      text: () => levelLabel(level) + ' ' + format(level.price),
       textColor: () => 'white',
       backColor: () => color(level),
       visible: () => {
