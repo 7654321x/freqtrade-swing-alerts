@@ -67,6 +67,7 @@ class ChanMarketTests(TestCase):
         result = structure_snapshot("ETHUSDT", "4h", bars, bars.date.iloc[-1] + pd.Timedelta("4h"))
         self.assertEqual(result["lower_missing"], len(bars))
         self.assertEqual({e["stage"] for e in result["structure"]}, {"watch", "local"})
+        self.assertTrue(result["chan_price"]["fractals"])
         get.assert_called_once()
 
     @patch("freqtrade.rpc.chan_market.ccxt.binanceusdm")
@@ -121,6 +122,15 @@ class ChanMarketTests(TestCase):
                         "/api/v1/swing-alerts", params={"timeframe": tf, "structure": True}
                     ).json()
                     self.assertEqual(data["timeframe"], tf)
+                    geometry = data["chan_price"]
+                    self.assertTrue(geometry["fractals"])
+                    for event in geometry["fractals"]:
+                        self.assertLess(event["pivot_time"], event["time"])
+                        self.assertGreaterEqual(event["pivot_time"], data["candles"][0][0])
+                        self.assertLessEqual(event["closed_at"], data["closed_through"])
+                        self.assertEqual(event["closed_at"] - event["time"], SECONDS[tf])
+                        self.assertNotIn("grade", event)
+                        self.assertNotIn("comparison", event)
                     self.assertEqual(data["lower_timeframe"], lower)
                     self.assertEqual(data["lower_missing"], 0)
                     self.assertEqual(data["structure"][-1]["stage"], "trend")

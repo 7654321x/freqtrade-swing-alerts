@@ -5,6 +5,7 @@ from unittest import TestCase
 import numpy as np
 import pandas as pd
 
+from freqtrade.strategy.chan_price import price_structure
 from freqtrade.strategy.chan_structure import (
     BOTTOM,
     LOWER,
@@ -44,6 +45,141 @@ def evaluate(bars, tf="4h", mean=108, now=None):
     end = bars.date.iloc[-1] + pd.Timedelta(seconds=SECONDS[tf])
     lower = {int(date.timestamp()): mean for date in bars.date} if mean else {}
     return chan_events(bars, tf, as_of=now if now is not None else end, lower_means=lower)
+
+
+class PriceOnlyTests(TestCase):
+    step = pd.Timedelta("5min")
+
+    def bars(self, prices):
+        p = np.array(prices, dtype=float)
+        return pd.DataFrame(
+            {
+                "date": pd.date_range("2026-01-01", periods=len(p), tz="UTC", freq=self.step),
+                "open": p,
+                "high": p + 1,
+                "low": p - 1,
+                "close": p,
+            }
+        )
+
+    def draw(self, bars, until=None):
+        as_of = bars.date.iloc[-1] + self.step if until is None else until
+        return price_structure(bars, interval=self.step, as_of=as_of)
+
+    def test_fractal_source_close_delay_and_independence_from_indicators(self):
+        bars = self.bars([9, 7, 7, 8])
+        bars.loc[2, ["high", "low"]] = [7.5, 6.5]
+        self.assertFalse(self.draw(bars, bars.date.iloc[-1])["fractals"])
+        result = self.draw(bars)
+        (event,) = result["fractals"]
+        self.assertEqual(event["pivot_time"], bars.date.iloc[1].timestamp())
+        self.assertEqual(event["time"], bars.date.iloc[3].timestamp())
+        self.assertEqual(event["closed_at"], event["time"] + 300)
+        self.assertEqual((event["extreme"], event["delay_bars"], event["side"]), (6, 2, BOTTOM))
+        self.assertNotIn("momentum", event)
+        self.assertEqual(
+            result,
+            self.draw(
+                bars.assign(
+                    volume=[0, 0, 1, 20],
+                    kdj=-1,
+                    macd=10,
+                    rsi=30,
+                    boll=90,
+                    open=bars.high,
+                )
+            ),
+        )
+        self.assertEqual(self.draw(bars.drop(index=2))["fractals"], [])
+
+    def test_strokes_require_one_free_merged_bar_and_keep_only_the_last_leg_open(self):
+        # Raw gap of four, but a contained candle leaves no free merged bar.
+        short = self.bars([12, 10, 12, 12, 15, 18, 16])
+        self.assertEqual(len(self.draw(short)["fractals"]), 2)
+        self.assertEqual(self.draw(short)["strokes"], [])
+        bars = self.bars([12, 10, 12, 14, 15, 18, 16, 19, 17, 15, 14, 12, 14, 11, 12])
+        old = self.draw(bars.iloc[:7])
+        new = self.draw(bars.iloc[:9])
+        self.assertEqual(old["strokes"][0]["to_price"], 19)
+        self.assertEqual(new["strokes"][0]["to_price"], 20)
+        self.assertEqual(old["fractals"], new["fractals"][:2])
+        self.assertIsNone(new["strokes"][0]["locked_at"])
+        final = self.draw(bars)
+        self.assertEqual(len(final["strokes"]), 2)
+        self.assertEqual(final["strokes"][0]["locked_at"], bars.date.iloc[13].timestamp())
+        self.assertEqual(final["strokes"][1]["to_price"], 10)
+        self.assertIsNone(final["strokes"][1]["locked_at"])
+        self.assertEqual(self.draw(bars.drop(index=4))["strokes"], [])
+
+    def test_zones_wait_for_three_locked_strokes_and_future_does_not_move_fixed_legs(self):
+        bars = self.bars(
+            [
+                12,
+                10,
+                12,
+                14,
+                16,
+                18,
+                16,
+                14,
+                13,
+                12,
+                14,
+                16,
+                18,
+                20,
+                18,
+                16,
+                14,
+                11,
+                13,
+                14,
+                15,
+                17,
+                16,
+            ]
+        )
+        complete = self.draw(bars)
+        self.assertEqual(len(complete["strokes"]), 5)
+        (zone,) = complete["zones"]
+        self.assertEqual((zone["low"], zone["high"]), (11, 19))
+        self.assertEqual(zone["confirmed_at"], bars.date.iloc[19].timestamp())
+        self.assertEqual(zone["end"], bars.date.iloc[17].timestamp())
+        for n in range(1, len(bars)):
+            cutoff = bars.date.iloc[n]
+            prefix = self.draw(bars, cutoff)
+            self.assertEqual(prefix, self.draw(bars.iloc[:n]))
+            self.assertEqual(
+                prefix["fractals"],
+                [e for e in complete["fractals"] if e["closed_at"] <= cutoff.timestamp()],
+            )
+            self.assertEqual(
+                prefix["strokes"][:-1],
+                [
+                    s
+                    for s in complete["strokes"]
+                    if s["locked_at"] and s["locked_at"] <= cutoff.timestamp()
+                ],
+            )
+            self.assertEqual(bool(prefix["zones"]), n >= 19)
+
+    def test_a_late_weaker_pivot_cannot_hide_a_sharper_short_reversal(self):
+        for sign in (1, -1):
+            values = [12, 10, 14, 20, 15, 17, 13, 21, 18]
+            bars = self.bars([50 + sign * p for p in values])
+            self.assertFalse(self.draw(bars.iloc[:7])["strokes"])
+            (stroke,) = self.draw(bars)["strokes"]
+            self.assertEqual(stroke["end"], bars.date.iloc[7].timestamp())
+
+    def test_short_reversal_across_origin_splits_the_drawing_without_moving_a_locked_leg(self):
+        bars = self.bars([12, 10, 12, 14, 15, 18, 14, 8, 11, 13, 15, 17, 16])
+        before = self.draw(bars.iloc[:9])
+        first, second = self.draw(bars)["strokes"]
+        self.assertEqual(before["strokes"], [first])
+        self.assertEqual(first["end"], bars.date.iloc[5].timestamp())
+        self.assertEqual(first["locked_at"], bars.date.iloc[9].timestamp())
+        self.assertEqual(second["start"], bars.date.iloc[7].timestamp())
+        self.assertIsNone(second["locked_at"])
 
 
 class ChanTests(TestCase):

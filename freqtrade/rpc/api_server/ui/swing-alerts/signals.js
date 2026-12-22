@@ -202,6 +202,7 @@ function importantAlerts(data) {
 }
 
 export function modeAlerts(data, mode) {
+  if (mode === 'price') return []; // Chart-only Chan geometry has no alert stream.
   if (mode === 'boll') {
     const trends = importantAlerts(data).filter(s => s.stage === 'trend');
     return [...trends, ...(data.boll?.alerts ?? [])].sort((a, b) => a.time - b.time);
@@ -218,7 +219,7 @@ export function modeAlerts(data, mode) {
 }
 
 export function pendingAlert(data, mode) {
-  if (mode === 'short' || isStructure(mode)) return null;
+  if (mode === 'price' || mode === 'short' || isStructure(mode)) return null;
   const signal = data?.preview;
   if (!signal || signal.time !== data.closed_through || (mode === 'deep' && !signal.deep)) return null;
   return { ...signal, pending: true };
@@ -255,6 +256,7 @@ export function studyPoints(readings, index, histogram = false) {
 }
 
 export const keyOf = s => s ? [s.time, s.side, s.stage ?? 'old', s.pivot_time ?? ''].join('/') : '';
+export const markerTime = s => s.stage === 'fractal' ? s.pivot_time : s.time;
 export const tone = s => s?.stage === 'risk' ? 'watch' : s?.stage === 'short' ? 'short' : s?.grade === 'turn' ? 'turn' :
   ['watch', 'trend'].includes(s?.stage) ? s.stage : s?.side ?? '';
 export const icon = s => s.stage === 'risk' ? '◇' : s.grade === 'strong' ? '★' : s.grade === 'turn' ? '■' :
@@ -343,6 +345,7 @@ export function liveMove({ open, close }) {
 }
 
 export const pattern = s => {
+  if (s.stage === 'fractal') return '分型确认 · 等 ' + s.delay_bars + ' 根';
   if (s.stage === 'risk') return s.twoSided ? '双向触及' : '盘中触及预警位';
   if (s.stage === 'band') return '布林带 · ' + (s.delay_bars ? '次根收回' : '当根收回');
   if (s.stage === 'short') return '第 ' + s.delay_bars + ' 根收盘跌破';
@@ -423,6 +426,72 @@ export const views = {
   '5m': [[48, '4 小时'], [144, '12 小时'], [432, '36 小时']],
 };
 
+// Chart geometry is retrospective. Only the right-hand close confirms a fractal.
+// Never feed stroke endpoints or overlap boxes into alerts or outcome statistics.
+export function chanMarkers(data, all, side) {
+  const geometry = data?.chan_price;
+  if (!geometry) return [];
+  const endpoints = new Set(geometry.strokes.flatMap(s => [s.start, s.end]));
+  return geometry.fractals.filter(s =>
+    s.stage === 'fractal' && s.pivot_time < s.time &&
+    s.time + data.seconds === s.closed_at && s.closed_at <= data.closed_through &&
+    (all || !endpoints.size || endpoints.has(s.pivot_time)) &&
+    (side === 'all' || s.side === side));
+}
+
+export function chanOverlay(chart, series) {
+  let graphic;
+  let options;
+  let redraw;
+  const renderer = {
+    draw(target) {
+      if (!graphic) return;
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize: size }) => {
+        const axis = chart.timeScale();
+        const x = time => axis.timeToCoordinate(time);
+        const y = price => series.priceToCoordinate(price);
+        ctx.save();
+        if (options.zones) {
+          ctx.fillStyle = 'rgba(46, 114, 177, 0.08)';
+          ctx.strokeStyle = 'rgba(46, 114, 177, 0.45)';
+          ctx.lineWidth = 1;
+          for (const zone of graphic.zones) {
+            const left = x(zone.start), right = x(zone.end), top = y(zone.high), bottom = y(zone.low);
+            if ([left, right, top, bottom].includes(null) || right < 0 || left > size.width) continue;
+            ctx.fillRect(left, top, right - left, bottom - top);
+            ctx.strokeRect(left, top, right - left, bottom - top);
+          }
+        }
+        if (options.strokes) {
+          ctx.strokeStyle = '#3267a7';
+          ctx.lineWidth = 1.6;
+          for (const leg of graphic.strokes) {
+            const left = x(leg.start), right = x(leg.end);
+            const from = y(leg.from_price), to = y(leg.to_price);
+            if ([left, right, from, to].includes(null) || right < 0 || left > size.width) continue;
+            ctx.setLineDash(leg.locked_at == null ? [5, 4] : []);
+            ctx.beginPath();
+            ctx.moveTo(left, from);
+            ctx.lineTo(right, to);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      });
+    },
+  };
+  const view = { zOrder: () => 'bottom', renderer: () => renderer };
+  series.attachPrimitive({
+    attached: ({ requestUpdate }) => { redraw = requestUpdate; },
+    paneViews: () => [view],
+  });
+  return (geometry, layers) => {
+    graphic = geometry;
+    options = layers;
+    redraw();
+  };
+}
+
 // Lightweight Charts redraws the primitive with the price series during pans and resizes.
 export function alertOverlay(chart, series, formatPrice) {
   let items = [];
@@ -443,7 +512,7 @@ export function alertOverlay(chart, series, formatPrice) {
         ctx.textBaseline = 'middle';
         ctx.font = '500 11px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
         for (const signal of items) {
-          const x = axis.timeToCoordinate(signal.time);
+          const x = axis.timeToCoordinate(markerTime(signal));
           if (x == null || x < 0 || x > size.width) continue;
           const top = signal.side === 'top';
           const dir = top ? -1 : 1;
@@ -455,6 +524,19 @@ export function alertOverlay(chart, series, formatPrice) {
           const y = series.priceToCoordinate(points[i][key]);
           if (y == null) continue;
           const focus = selected === keyOf(signal);
+          if (focus && signal.stage === 'fractal') {
+            const cx = axis.timeToCoordinate(signal.time);
+            const cy = series.priceToCoordinate(signal.price);
+            if (cx != null && cy != null) {
+              ctx.beginPath();
+              ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+              ctx.fillStyle = '#275e9e';
+              ctx.fill();
+              ctx.strokeStyle = 'white';
+              ctx.lineWidth = 1.5;
+              ctx.stroke();
+            }
+          }
           if (focus && signal.stage === 'short') {
             const left = axis.timeToCoordinate(signal.setup_time);
             const level = series.priceToCoordinate(signal.level);
@@ -532,7 +614,8 @@ export function alertOverlay(chart, series, formatPrice) {
               }
               for (let row = 0; row < 4; row++) {
                 const cy = edge + dir * (23 + row * 21);
-                if (cy < 10 || cy + 9 > size.height * 0.86) break;
+                const floor = signal.stage === 'fractal' ? size.height : size.height * 0.86;
+                if (cy < 10 || cy + 9 > floor) break;
                 if (labels.some(b => b.left < right + 3 && b.right > left - 3 &&
                     Math.abs(b.cy - cy) < 20)) continue;
                 box = { left, right, cy, w, text, focus, ink, signal };
@@ -578,7 +661,7 @@ export function alertOverlay(chart, series, formatPrice) {
     selected = activeKey;
     prominent = prominentKeys(alerts, activeKey);
     const positions = new Map(bars.map((b, i) => [b.time, i]));
-    items = alerts.map(s => ({ ...s, index: positions.get(s.time) }))
+    items = alerts.map(s => ({ ...s, index: positions.get(markerTime(s)) }))
       .filter(s => s.index != null)
       .sort((a, b) => Number(keyOf(b) === activeKey) - Number(keyOf(a) === activeKey) ||
         Number(!!a.referenceOnly) - Number(!!b.referenceOnly) ||

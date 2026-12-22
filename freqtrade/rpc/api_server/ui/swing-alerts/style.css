@@ -22,6 +22,19 @@ header, .brand, .actions, .toolbar, .quote, .foot, .aside-head, #login, #toast, 
 header, .toolbar, .aside-head, .row, #toast { justify-content: space-between; }
 header { background: white; padding: 14px clamp(14px, 3vw, 54px); border-bottom: 1px solid var(--border); }
 .brand { gap: 10px; }
+#chart-types { margin-left: 4px; }
+.chan-view :is(#shorts, #lab, #sound, #desktop, #band-strip, #risk-strip, #modes, #stages) { display: none; }
+#chan-tools, #chan-key { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; color: #536675; }
+#chan-tools b { margin-right: 4px; }
+#chan-tools button { padding: 4px 9px; }
+#chan-tools [aria-pressed="true"] { background: #e9f1fc; color: #27568b; border-color: #c2d7ef; }
+#chan-key { margin: 3px 18px 9px; column-gap: 16px; }
+#chan-key span { display: inline-flex; align-items: center; gap: 5px; }
+.confirm-dot::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #275e9e; }
+#leg-key::before { content: ""; width: 20px; border-top: 2px dashed #3267a7; }
+#zone-key::before { content: ""; width: 14px; height: 9px; background: #edf4fd; border: 1px solid #94b4d5; }
+#chan-summary { padding: 2px 16px 12px; font-size: 12px; line-height: 1.8; color: #536675; }
+#chan-count { color: var(--ink); font-size: 13px; }
 .mark { background: #173c46; display: flex; align-items: center; justify-content: center; gap: 3px; width: 32px; height: 32px; border-radius: 9px; }
 .mark i { background: #72e0c0; height: 11px; width: 3px; border-radius: 2px; transform: translateY(3px); }
 .mark i:nth-child(2) { height: 18px; transform: none; }

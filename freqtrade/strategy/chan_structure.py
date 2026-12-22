@@ -1,75 +1,18 @@
 """Closed-bar chart study. No orders or strategy features depend on these observations."""
 
 from dataclasses import dataclass
-from itertools import pairwise
-from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
 
 from freqtrade.strategy.chan_momentum import Momentum
+from freqtrade.strategy.chan_price import BOTTOM, TOP, Pivot, fractals, overlap
 from freqtrade.strategy.price_action import LOOKBACK, WARMUP, validated_bars
 
 
 LOWER = {"1d": "4h", "4h": "1h", "1h": "15m", "15m": "5m", "5m": "1m"}
 SECONDS = {"1d": 86_400, "4h": 14_400, "1h": 3_600, "15m": 900, "5m": 300, "1m": 60}
 TREND_WINDOW = 12
-TOP, BOTTOM = "top", "bottom"
-
-
-class Block(NamedTuple):
-    high: float
-    low: float
-    high_at: int
-    low_at: int
-
-
-class Pivot(NamedTuple):
-    at: int
-    side: str
-    price: float
-
-
-def _merge(previous: Block, last: Block, current: Block) -> Block:
-    choose = max if last.high > previous.high else min
-    high, low = choose(last.high, current.high), choose(last.low, current.low)
-    return Block(
-        high,
-        low,
-        last.high_at if high == last.high else current.high_at,
-        last.low_at if low == last.low else current.low_at,
-    )
-
-
-def fractals(highs, lows):
-    """Emit only on the first right-hand close, tracking the original source of each extreme."""
-    blocks: list[Block] = []
-    for t, (high, low) in enumerate(zip(highs, lows, strict=True)):
-        current = Block(high, low, t, t)
-        if blocks:
-            last = blocks[-1]
-            if (high <= last.high and low >= last.low) or (high >= last.high and low <= last.low):
-                # A direction before the first non-containing pair is unknowable.
-                blocks[-1] = _merge(blocks[-2], last, current) if len(blocks) > 1 else current
-                continue
-        if len(blocks) == 2:
-            a, b = blocks
-            if b.high < min(a.high, high) and b.low < min(a.low, low):
-                yield t, Pivot(b.low_at, BOTTOM, b.low)
-            elif b.high > max(a.high, high) and b.low > max(a.low, low):
-                yield t, Pivot(b.high_at, TOP, b.high)
-            blocks.pop(0)
-        blocks.append(current)
-
-
-def _overlap(pivots: list[Pivot]) -> tuple[float, float] | None:
-    """Three overlapping swings. A local range proxy, not a recursive Chan centre."""
-    if len(pivots) < 4:
-        return None
-    prices = [p.price for p in pivots[-4:]]
-    legs = list(pairwise(prices))
-    lower, upper = max(map(min, legs)), min(map(max, legs))
-    return (lower, upper) if lower < upper else None
 
 
 def _area_ratio(pivots, candidate, histogram):
@@ -123,7 +66,7 @@ def _setup(t, bar, side, unit, pivots, momentum):
     pivot = Pivot(t, side, bar.high if top else bar.low)
     spread = bar.high - bar.low
     wick = bar.high - max(bar.open, bar.close) if top else min(bar.open, bar.close) - bar.low
-    zone = _overlap(pivots)
+    zone = overlap(pivots)
     previous = next((p.price for p in reversed(pivots) if p.side != side), None)
     same_side = next((p for p in reversed(pivots) if p.side == side), None)
     level = None

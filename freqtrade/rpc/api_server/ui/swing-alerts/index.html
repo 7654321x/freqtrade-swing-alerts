@@ -4,13 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>多周期顶底预警 · Freqtrade</title>
-  <link rel="stylesheet" href="/swing-alerts/style.css?view=bands">
-  <script type="module" src="/swing-alerts/app.js?view=bands"></script>
+  <link rel="stylesheet" href="/swing-alerts/style.css?view=chan">
+  <script type="module" src="/swing-alerts/app.js?view=chan"></script>
 </head>
 <body>
   <header>
     <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
       <h1>多周期顶底预警</h1><span class="product">Freqtrade</span>
+      <div id="chart-types" class="switches" role="group" aria-label="主图指标">
+        <button data-chart="alerts" aria-pressed="true">预警看板</button>
+        <button data-chart="chan" aria-pressed="false" title="只按已收盘 K 线高低点绘制分型、笔和重叠区">缠论</button>
+      </div>
     </div>
     <div class="actions">
       <span id="connection" role="status">正在连接币安</span>
@@ -97,6 +101,12 @@
           <div id="risk-levels" role="status">正在计算本根预警位</div>
         </div>
         <div class="chart-controls">
+          <div id="chan-tools" role="group" aria-label="缠论主图标注" hidden>
+            <b>缠论主图</b>
+            <button data-layer="strokes" aria-pressed="true" title="实线为已固定的笔，虚线为可延伸的末笔">笔</button>
+            <button data-layer="zones" aria-pressed="true" title="连续三笔的共同价格区间，仅作结构参考">三笔重叠区</button>
+            <button data-layer="all" aria-pressed="false" title="关闭时只标笔端点，样本不足时显示已确认分型">全部分型</button>
+          </div>
           <div id="stages" role="group" aria-label="筛选预警阶段" hidden>
             <button data-stage="all" aria-pressed="true">全部标记</button>
             <button data-stage="band" aria-pressed="false">只看顶底</button>
@@ -113,6 +123,7 @@
           </div>
         </div>
         <div id="study">
+          <b>副图指标</b>
           <div id="panes" class="switches" role="group" aria-label="选择动能副图">
             <button data-pane="kdj" aria-pressed="false">KDJ</button>
             <button data-pane="rsi" aria-pressed="false">RSI</button>
@@ -122,6 +133,10 @@
           <div id="values" aria-label="已收盘指标读数"></div>
         </div>
         <div id="chart" role="img" aria-label="K 线和成交量。标注位于实际触发的 K 线，预警记录可逐条定位。"></div>
+        <div id="chan-key" hidden>
+          <span>顶底标在极值处</span><span class="confirm-dot">选中分型的确认收盘价</span>
+          <span id="leg-key">虚线末笔可延伸</span><span id="zone-key">三笔重叠区</span>
+        </div>
         <div class="foot">
           <span id="closed">正在核对收盘</span>
           <span id="preview" role="status" hidden></span>
@@ -130,7 +145,7 @@
         </div>
       </section>
       <aside>
-        <div class="aside-head"><h2>预警记录</h2><span>北京时间</span></div>
+        <div class="aside-head"><h2 id="record-title">预警记录</h2><span>北京时间</span></div>
         <div id="modes" class="switches" role="group" aria-label="预警模式，影响图表和通知">
           <button data-mode="important" aria-pressed="true" title="默认使用布林顶底，可切换原分型对照">重要顶底</button>
           <button data-mode="short" aria-pressed="false" title="深度顶部后 1 至 3 根首次收盘跌破，过滤连续上涨。仅看盘">顶空</button>
@@ -142,6 +157,10 @@
           <button data-side="top" aria-pressed="false">顶部</button>
           <button data-side="bottom" aria-pressed="false">底部</button>
         </div>
+        <section id="chan-summary" hidden aria-label="缠论结构统计">
+          <strong id="chan-count"></strong>
+          <p id="chan-note"></p>
+        </section>
         <section id="stats" hidden aria-label="后续满六根的预警复盘">
           <p id="sample"></p>
           <div title="顶后 3 根内没有更高价，或底后 3 根内没有更低价"><span id="shortLabel"></span><strong id="intactRate"></strong></div>
@@ -163,6 +182,8 @@
     </section>
     <details>
       <summary>怎么看顶、底和涨跌方向？</summary>
+      <p><b>缠论</b>　主图只比较当前周期已收盘 K 线的高低点。先顺序合并包含关系，再看连续三根合并后的 K 线。中间一根的高低点都高于左右两根为顶分型，都低于左右两根为底分型。标签标在原始极值处，点选后蓝点指向右侧确认 K 线的收盘价，列表按确认时间排列。</p>
+      <p><b>笔和三笔重叠区</b>　相反分型之间至少留一根独立的合并后 K 线，顶价须高于底价。同侧更极端的分型会延伸虚线末笔，反向成笔后前笔固定。若间距不足就反向越过前笔起点，会在此断开重新画笔。蓝框取三笔已固定的共同价格范围，后续相交的笔延长框体。它是简化的重叠区，未递归划分中枢。默认只标笔端点，可打开「全部分型」。切换副图不影响这些标注。缠论页仅供看图，切回预警看板后恢复本页提醒。</p>
       <p><b class="short">顶空汇总</b>　每个周期分别显示最近一次触发的北京时间和收盘价。「本根触发」只指这个周期刚收完的 K 线。「几根前」表示历史信号。点击卡片查看对应图表，紫色虚线标出被跌破的预警低点。日线按币安 UTC 零点划分，北京时间 08:00 收盘。</p>
       <p><b>顶空</b>　深度顶部预警后，等 1 至 3 根内首次收盘跌破预警低点。冲顶前三根高低点都连续抬升时跳过。新深度预警、收盘超过形态高点或数据中断会取消等待。只标出确认收盘，不回标到最高点。五周期独立计算。只有 4H 在 Freqtrade 内做过原策略对照。卡片仅供观察，声音和桌面提醒仅针对当前周期和模式，信号不代表成交。</p>
       <p><b>顶空研究</b>　环境取触发时最近 64 根已收盘行情。20 根均线比 6 根前抬高超过 0.5 倍 ATR（14）且收盘在均线上方，记作上涨中。下跌中相反，其他情况记作震荡。跳过上涨中的对照也跳过历史不足的信号。样本外方向误差和校准均通过验证后，才允许对验证期之后的新信号显示模型估计。历史下跌次数和交易胜率分别统计。</p>
@@ -175,7 +196,7 @@
       <p><b>原分型</b>　先等分型收盘确认。出现 K 值背离时保留 ★，其余分型要求低点时 K ≤ 30 且确认时 KDJ 转升，或高点时 K ≥ 70 且确认时 KDJ 转降。同一个高低点只提醒一次。趋势确认另行显示。</p>
       <p><b class="turn">■ KDJ 拐头</b>　在预警或分型收盘时看 KDJ（9、3、3）。底部要求最近两根内 K 由降或走平转为上升，本根 K、J 同升。顶部相反。RSI（14）与前一根比，同向只作辅助。副图与指针联动，最新未收盘时显示上一根收盘读数。</p>
       <p><b>MACD（12、26、9）</b>　蓝线 DIF 为收盘价的 12 期 EMA 减去 26 期 EMA，橙线 DEA 为 DIF 的 9 期 EMA。柱高为 DIF 减 DEA。零轴上方为绿柱，下方为红柱。颜色表示两条线的相对位置，不能单凭颜色判断下一根涨跌。连续收满 34 根后开始显示，未收盘时显示上一根的读数。切换副图不改变预警和模拟交易。</p>
-      <p><b>底分型 / 顶分型</b>　顺序合并包含 K 线后，中间一根高低点同时低于或高于两侧。极值原始 K 线须创 12 根单侧新极值且振幅至少为此前均幅的 1.5 倍。右侧收盘收回极值 K 线中点才确认。至少晚一根，可能漏掉转折。</p>
+      <p><b>预警看板的原分型筛选</b>　极值原始 K 线须创 12 根单侧新极值且振幅至少为此前均幅的 1.5 倍。右侧收盘收回极值 K 线中点才确认。独立缠论主图不使用这些筛选。</p>
       <p><b>★ K 值背离</b>　局部分型确认时，与此前同侧分型相比，价格更高、K 值更低为顶背离。价格更低、K 值更高为底背离。</p>
       <p><b class="trend">◆ 上涨中 / 下跌中</b>　菱形记录当时确认的趋势。底分型后向上突破前高和重叠区，回踩守住且收盘高于小周期均价，标记上涨中。顶分型后反向满足条件则标记下跌中。最多跟踪 12 根。小周期数据不完整时跳过该根确认。</p>
       <p>复盘按后续 3 根和 6 根计算，基准为提醒收盘价。24 小时方向统计只适用于 4H。样本可能重叠，方向吻合不等于交易胜率。时间区间只控制图表视野。阶段和方向筛选仅改变显示和统计。</p>

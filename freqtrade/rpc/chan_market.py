@@ -7,7 +7,9 @@ from math import isfinite
 import ccxt
 import pandas as pd
 
+from freqtrade.strategy.chan_price import price_structure
 from freqtrade.strategy.chan_structure import LOWER, SECONDS, chan_chart
+from freqtrade.strategy.price_action import WARMUP
 
 
 logger = logging.getLogger(__name__)
@@ -81,6 +83,8 @@ def structure_snapshot(
             logger.warning("No %s confirmation for %s: %s", LOWER[timeframe], symbol, error)
     return {
         **chan_chart(closed, timeframe, as_of=now, lower_means=means, breaches=breaches),
+        # Match the first candle on the chart. Geometry uses only this timeframe.
+        "chan_price": price_structure(closed.iloc[WARMUP:], interval=interval, as_of=now),
         "lower_timeframe": LOWER[timeframe],
         "lower_missing": len(closed) - len(means),
     }

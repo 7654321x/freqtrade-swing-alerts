@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  alertOverlay, chartLabel, chartSignals, labelPrice, liveMove, pattern,
+  alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markerTime, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, freshCloses, pivotKey, warningOutcome,
@@ -245,13 +245,67 @@ test('MACD remains selected across modes and the original defaults are unchanged
   }
 });
 
-test('the panel defaults to important signals without a raw Chan or overlay switch', () => {
+test('the panel keeps its alert defaults and exposes a separate price-only chart', () => {
   const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
     import.meta.url), 'utf8');
   assert.match(html, /data-mode="important" aria-pressed="true"/);
   assert.doesNotMatch(html, /data-mode="(?:chan|momentum)"|originalLabels|data-stage="watch"/);
   assert.match(html, /data-mode="deep" aria-pressed="false"/);
   assert.match(html, /data-mode="classic" aria-pressed="false"/);
+  assert.match(html, /data-chart="chan" aria-pressed="false"/);
+  assert.match(html, /data-layer="all" aria-pressed="false"/);
+  assert.match(html, /data-layer="strokes" aria-pressed="true"/);
+  assert.match(html, /data-layer="zones" aria-pressed="true"/);
+});
+
+test('price-only markers ignore momentum, open bars and legacy grades, and never fire alerts', () => {
+  const make = (i, side) => ({ stage:'fractal', side, pivot_time:i*60, time:(i+1)*60,
+    closed_at:(i+2)*60, extreme:100+i, price:99+i });
+  const [a, b, c, live] = [make(1,'bottom'), make(3,'top'), make(5,'top'), make(6,'bottom')];
+  const geometry = { fractals:[a,b,c,live], strokes:[{start:60,end:300}], zones:[] };
+  const data = {symbol:'ETHUSDT', timeframe:'1m', seconds:60, closed_through:420, chan_price:geometry,
+    alerts:[c], structure:[{...b, grade:'strong'}], top_shorts:[a], preview:{time:420}, boll:{alerts:[c]}};
+  assert.deepEqual(chanMarkers(data,false,'all'), [a,c]);
+  assert.deepEqual(chanMarkers(data,true,'top'), [b,c]);
+  assert.deepEqual(chanMarkers({...data, macd:[[1,3]], oscillators:[[60,99]], structure:[]},true,'all'), [a,b,c]);
+  assert.deepEqual(chanMarkers({...data, chan_price:{...geometry,strokes:[]}},false,'bottom'), [a]);
+  assert.deepEqual(chanMarkers({...data, chan_price:null},true,'all'), []);
+  assert.equal(markerTime(c), 300);
+  assert.equal(markerTime({...c,stage:'local'}), 360);
+  assert.deepEqual(modeAlerts(data,'price'), []);
+  assert.deepEqual(freshCloses({...data,closed_through:360},data,'price'), []);
+  assert.equal(pendingAlert(data,'price'), null);
+});
+
+test('Chan drawing separates locked strokes, an extending tail and optional overlap shading', () => {
+  let primitive;
+  const chart = {timeScale: () => ({timeToCoordinate: t => t * 2})};
+  const series = {priceToCoordinate: p => 200-p, attachPrimitive(p) {
+    primitive = p;
+    p.attached({requestUpdate(){}});
+  }};
+  const draw = chanOverlay(chart,series);
+  const geom = { strokes:[
+    {start:1,end:4,from_price:90,to_price:100,locked_at:10},
+    {start:4,end:8,from_price:100,to_price:80,locked_at:null},
+  ],zones:[{start:1,end:8,low:95,high:98}] };
+  const paths = [];
+  const ctx = {save(){},restore(){},beginPath(){},stroke(){},strokeRect(){},
+    setLineDash: a => paths.push(a), fillRect: (...a) => paths.push(a),
+    moveTo: (...a) => paths.push(a), lineTo: (...a) => paths.push(a)};
+  const paint = () => primitive.paneViews()[0].renderer().draw({
+    useMediaCoordinateSpace: fn => fn({context:ctx,mediaSize:{width:100,height:200}}),
+  });
+  draw(geom,{strokes:true,zones:true});
+  paint();
+  assert.deepEqual(paths, [[2,102,14,3],[],[2,110],[8,100],[5,4],[8,100],[16,120]]);
+  paths.length = 0;
+  draw(geom,{strokes:false,zones:true});
+  paint();
+  assert.deepEqual(paths, [[2,102,14,3]]);
+  draw(null,{strokes:true,zones:true});
+  paint();
+  assert.equal(paths.length,1);
 });
 
 test('only confirmed pivots with divergence or a KDJ turn from the outer zone qualify', () => {
