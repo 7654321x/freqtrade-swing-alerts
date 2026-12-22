@@ -157,6 +157,19 @@ main { width: min(100%, 1880px); margin: auto; padding: 20px clamp(12px, 2.4vw, 
 #risk-levels { flex: 1 1 325px; gap: 3px 18px; }
 #risk-levels > span:last-child { margin-left: auto; }
 #band-values b, #risk-levels b { font-weight: 600; }
+.level-rail { display: none; }
+@media (min-width: 960px) {
+  #chart.has-levels { margin-right: 146px; }
+  .has-levels .level-rail {
+    display: block; position: absolute; left: calc(100% + 4px); top: 0;
+    width: 134px; height: 100%; pointer-events: none; font-variant-numeric: tabular-nums;
+  }
+  .level-rail span {
+    position: absolute; transform: translateY(-50%); white-space: nowrap;
+    font-size: 11px; line-height: 20px; padding: 0 5px; border-left: 2px solid currentColor;
+    background: #f3f7fa; border-radius: 0 4px 4px 0;
+  }
+}
 #chart { position: relative; height: clamp(380px, 57vh, 790px); margin: 0 8px; }
 .foot { padding: 10px 18px; gap: 4px 18px; border-top: 1px solid #ebeff2; }
 #latest { margin-left: auto; padding: 4px 9px; }

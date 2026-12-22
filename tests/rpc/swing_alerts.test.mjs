@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  areaText, chanHint, chanSummary, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  areaText, chanHint, chanSummary, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
@@ -784,12 +784,19 @@ test('Chan summary rejects stale or mismatched markets and reports comparable st
 });
 
 test('axis levels and selected invalidation appear only from confirmation onward', () => {
-  let primitive, to=10;
-  const update = chanOverlay({timeScale:()=>({getVisibleRange:()=>({to})})}, {
+  let primitive, to=10, rows;
+  const update = chanOverlay({timeScale:()=>({timeToCoordinate:t=>100+t-to})}, {
     attachPrimitive(p) { primitive=p; p.attached({requestUpdate(){}}); }, priceToCoordinate:x=>x,
-  });
+  }, String, result=>{rows=result;});
   const geometry = {key_levels:[{kind:'zd', label:'ZD', price:8, since:15}]};
-  const labels = () => primitive.priceAxisViews().filter(v=>v.visible()).map(v=>v.text());
+  assert.equal(primitive.priceAxisViews, undefined);
+  const context = {save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},stroke(){}};
+  const labels = () => {
+    primitive.paneViews()[0].renderer().draw({
+      useMediaCoordinateSpace:fn=>fn({context,mediaSize:{width:100,height:200}}),
+    });
+    return rows.map(row=>row.text);
+  };
   update(geometry,{levels:true},{confirmed_at:20,invalidation_price:9});
   assert.deepEqual(labels(),[]);
   to=15;
@@ -798,6 +805,11 @@ test('axis levels and selected invalidation appear only from confirmation onward
   assert.deepEqual(labels(),['中枢下沿 8','失效 9']);
   update(geometry,{levels:false});
   assert.deepEqual(labels(),[]);
+});
+
+test('price rail separates clustered labels and stays inside the main pane', () => {
+  assert.deepEqual(layoutLevels([99,1,98,2].map(y=>({y})),100).map(r=>r.center),[12,36,64,88]);
+  assert.deepEqual(layoutLevels([{y:1},{y:2}],40),[]);
 });
 
 test('Chinese zone labels leave trading signals and other price levels unchanged', () => {

@@ -55,7 +55,20 @@ const volumes = chart.addSeries(HistogramSeries, {
 });
 volumes.priceScale().applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
 const draw = alertOverlay(chart, candles, price, stamp);
-const drawChan = chanOverlay(chart, candles, price);
+const levelRail = element('div', '', 'level-rail');
+byId('chart').append(levelRail);
+let lastLevels = '';
+const drawChan = chanOverlay(chart, candles, price, rows => {
+  const signature = JSON.stringify(rows);
+  if (signature === lastLevels) return;
+  lastLevels = signature;
+  levelRail.replaceChildren(...rows.map(row => {
+    const tag = element('span', row.text);
+    tag.style.top = row.center + 'px';
+    tag.style.color = row.color;
+    return tag;
+  }));
+});
 let inChan = new URLSearchParams(location.search).get('view') === 'chan';
 const chanLayers = { strokes: true, zones: true, confirm: true, all: false, levels: true, points: true, power: false };
 const chanSeen = new Map();
@@ -435,6 +448,7 @@ function selectedWarning() {
 
 function drawAlerts() {
   const alerts = visibleAlerts();
+  byId('chart').classList.toggle('has-levels', inChan && chanLayers.levels && Boolean(data?.chan_price?.key_levels?.length || selected?.point));
   drawChan(inChan ? data?.chan_price : null, chanLayers, selected?.point);
   if (inChan) {
     byId('preview').hidden = true;
@@ -1161,6 +1175,7 @@ function changeMarket(locate = false) {
   tellHost('state', { text: '切换行情中', state: '', reset: true });
   data = selected = hover = null;
   chanLocation();
+  byId('chart').classList.remove('has-levels');
   drawChan(null, chanLayers);
   byId('chan-count').textContent = byId('chan-note').textContent = '';
   byId('band-values').replaceChildren();

@@ -487,8 +487,20 @@ export function chanHint(data, format) {
   return '观察收盘能否离开 ' + format(z.zd) + ' – ' + format(z.zg);
 }
 
-export function chanOverlay(chart, series, format = String) {
-  let levels = [], axisViews = [];
+export function layoutLevels(rows, height) {
+  const sorted = [...rows].sort((a,b) => a.y - b.y);
+  const gap = 24;
+  if (sorted.length * gap > height) return [];
+  let bottom = 12;
+  return sorted.map((row,i) => {
+    const center = Math.min(Math.max(bottom,row.y),height-12-gap*(sorted.length-i-1));
+    bottom = center + gap;
+    return {...row,center};
+  });
+}
+
+export function chanOverlay(chart, series, format = String, renderLevels = () => {}) {
+  let levels = [];
   const color = level => ({ zg:'#ad4358', zd:'#087869', stop:'#ac580c' })[level.kind] ?? '#586d86';
   let graphic;
   let options;
@@ -512,9 +524,13 @@ export function chanOverlay(chart, series, format = String) {
             ctx.strokeRect(left, top, right - left, bottom - top);
           }
         }
+        const rows = [];
         for (const level of levels) {
           const left = x(level.since), py = y(level.price);
           if (left == null || left > size.width || py == null || py < 0 || py > size.height) continue;
+          if (!rows.some(row => row.price === level.price)) {
+            rows.push({price:level.price, y:py, color:color(level), text:levelLabel(level) + ' ' + format(level.price)});
+          }
           ctx.strokeStyle = color(level);
           ctx.lineWidth = 1;
           ctx.setLineDash([4, 4]);
@@ -524,6 +540,7 @@ export function chanOverlay(chart, series, format = String) {
           ctx.stroke();
           ctx.setLineDash([]);
         }
+        renderLevels(layoutLevels(rows, size.height));
         if (options.strokes || options.power) {
           ctx.strokeStyle = '#3267a7';
           ctx.lineWidth = 1.6;
@@ -558,7 +575,6 @@ export function chanOverlay(chart, series, format = String) {
   series.attachPrimitive({
     attached: ({ requestUpdate }) => { redraw = requestUpdate; },
     paneViews: () => [view],
-    priceAxisViews: () => axisViews,
   });
   return (geometry, layers, selectedPoint) => {
     levels = layers.levels ? [...(geometry?.key_levels ?? [])] : [];
@@ -566,17 +582,7 @@ export function chanOverlay(chart, series, format = String) {
       levels.push({ kind:'stop', label:'失效', price:selectedPoint.invalidation_price,
         since:selectedPoint.confirmed_at });
     }
-    // Coalesce equal prices only after each level is known in the visible window.
-    axisViews = levels.map((level, i) => ({
-      coordinate: () => series.priceToCoordinate(level.price) ?? -1,
-      text: () => levelLabel(level) + ' ' + format(level.price),
-      textColor: () => 'white',
-      backColor: () => color(level),
-      visible: () => {
-        const end = chart.timeScale().getVisibleRange()?.to;
-        return end >= level.since && !levels.slice(0, i).some(l => l.price === level.price && l.since <= end);
-      },
-    }));
+    if (!levels.length) renderLevels([]);
     graphic = geometry;
     options = layers;
     redraw();
