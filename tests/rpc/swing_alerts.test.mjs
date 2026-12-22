@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markerTime, pattern,
+  alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  newChanFractals, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, freshCloses, pivotKey, warningOutcome,
@@ -256,6 +257,8 @@ test('the panel keeps its alert defaults and exposes a separate price-only chart
   assert.match(html, /data-layer="all" aria-pressed="false"/);
   assert.match(html, /data-layer="strokes" aria-pressed="true"/);
   assert.match(html, /data-layer="zones" aria-pressed="true"/);
+  assert.match(html, /data-layer="confirm" aria-pressed="true"/);
+  assert.match(html, /id="chan-confirmation" role="status"/);
 });
 
 test('price-only markers ignore momentum, open bars and legacy grades, and never fire alerts', () => {
@@ -275,6 +278,73 @@ test('price-only markers ignore momentum, open bars and legacy grades, and never
   assert.deepEqual(modeAlerts(data,'price'), []);
   assert.deepEqual(freshCloses({...data,closed_through:360},data,'price'), []);
   assert.equal(pendingAlert(data,'price'), null);
+});
+
+test('Chan first seen applies to new closed fractals only, independent of later stroke selection', () => {
+  for (const seconds of [300, 900, 3600, 14400, 86400]) {
+    const make = n => ({stage:'fractal', side:'top', pivot_time:(n-2)*seconds,
+      time:(n-1)*seconds, closed_at:n*seconds});
+    const [old, hidden, latest, open] = [2, 4, 7, 8].map(make);
+    const data = {symbol:'ETHUSDT', timeframe:String(seconds), seconds, closed_through:7*seconds,
+      chan_price:{fractals:[old,hidden,latest,open], strokes:[{start:0,end:5*seconds}]}};
+    const before = {...data, closed_through:2*seconds, chan_price:{fractals:[old], strokes:[]}};
+    assert.deepEqual(newChanFractals(null, data), []);
+    assert.deepEqual(newChanFractals({...before, chan_price:null}, data), []);
+    assert.deepEqual(newChanFractals({...before, symbol:'BTCUSDT'}, data), []);
+    assert.deepEqual(newChanFractals({...before, timeframe:'other'}, data), []);
+    assert.deepEqual(newChanFractals(before, data), [hidden, latest]);
+    assert.deepEqual(newChanFractals(data, data), []);
+    assert.deepEqual(newChanFractals(data, before), []);
+  }
+});
+
+test('a click on a shared Chan candle finds the confirmation first and preserves the next pivot', () => {
+  const first = {stage:'fractal', side:'top', pivot_time:0, time:3, closed_at:4};
+  const next = {stage:'fractal', side:'bottom', pivot_time:3, time:4, closed_at:5};
+  const signals = [next, first];
+  assert.deepEqual(markersAt(signals, 3, true), [first, next]);
+  assert.deepEqual(markersAt(signals, 3, false), [next]);
+  assert.deepEqual(markersAt(signals, 0, true), [first]);
+  assert.deepEqual(markersAt(signals, 4, true), [next]);
+  assert.deepEqual(markersAt(signals, 5, true), []);
+  const other = {...first, stage:'local'};
+  assert.deepEqual(markersAt([other], 3, true), [other]);
+});
+
+test('Chan checks use the actual right-hand candle and price, with the close time in the caption', () => {
+  let primitive;
+  const axis = {getVisibleLogicalRange: () => ({from:1,to:11}), timeToCoordinate: t => (t-1)*40};
+  const series = {priceToCoordinate: p => 200-p, attachPrimitive(p) {
+    primitive = p;
+    p.attached({requestUpdate(){}});
+  }};
+  const draw = alertOverlay({timeScale: () => axis}, series, String, t => 'close-' + t);
+  const bars = Array.from({length:10}, (_, time) => ({time, high:120, low:80}));
+  const first = {stage:'fractal', side:'top', extreme:120, pivot_time:0,
+    time:3, closed_at:4, price:103, delay_bars:3};
+  const second = {stage:'fractal', side:'bottom', extreme:80, pivot_time:6,
+    time:7, closed_at:8, price:88, delay_bars:1};
+  const paint = (signals, active, show) => {
+    const checks = [], labels = [];
+    const context = {
+      beginPath(){}, moveTo(){}, lineTo(){}, stroke(){}, fill(){}, closePath(){}, setLineDash(){},
+      arc: (x,y) => checks.push([x,y]), roundRect(){}, measureText: text => ({width:text.length*8}),
+      fillText: text => labels.push(text),
+    };
+    draw(bars, signals, keyOf(active), show);
+    primitive.paneViews()[0].renderer().draw({
+      useMediaCoordinateSpace: fn => fn({context,mediaSize:{width:400,height:260}}),
+    });
+    return {checks, labels};
+  };
+  // Pivot 0 is off screen. Its confirmation at 3 stays visible and is not drawn on 4.
+  const both = paint([first, second], first, true);
+  assert.deepEqual(both.checks, [[240,112],[80,97]]);
+  assert.deepEqual(both.labels, ['底','顶确认 close-4']);
+  assert.deepEqual(paint([first, second], second, false), {checks:[],labels:['底  80']});
+  assert.deepEqual(paint([second], second, true).labels, ['底  80','底确认 close-8']);
+  assert.deepEqual(paint([{...second,stage:'local'}], null, true).checks, []);
+  assert.deepEqual(paint([], null, true), {checks:[],labels:[]});
 });
 
 test('Chan drawing separates locked strokes, an extending tail and optional overlap shading', () => {

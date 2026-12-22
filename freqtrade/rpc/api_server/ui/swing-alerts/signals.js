@@ -439,6 +439,21 @@ export function chanMarkers(data, all, side) {
     (side === 'all' || s.side === side));
 }
 
+// The first snapshot is history. Only a close observed across two snapshots
+// can be given a separate, local "first seen" time. Stroke membership can change.
+export function newChanFractals(previous, data) {
+  if (!previous?.chan_price || previous.symbol !== data.symbol ||
+      previous.timeframe !== data.timeframe || previous.closed_through >= data.closed_through) return [];
+  return chanMarkers(data, true, 'all').filter(s => s.closed_at > previous.closed_through);
+}
+
+export function markersAt(alerts, time, confirmations) {
+  const pivots = alerts.filter(s => markerTime(s) === time);
+  if (!confirmations) return pivots;
+  // One candle can confirm a prior extreme and be an extreme itself.
+  return alerts.filter(s => s.stage === 'fractal' && s.time === time).concat(pivots);
+}
+
 export function chanOverlay(chart, series) {
   let graphic;
   let options;
@@ -493,8 +508,9 @@ export function chanOverlay(chart, series) {
 }
 
 // Lightweight Charts redraws the primitive with the price series during pans and resizes.
-export function alertOverlay(chart, series, formatPrice) {
+export function alertOverlay(chart, series, formatPrice, formatTime) {
   let items = [];
+  let confirmations = [];
   let points = [];
   let selected;
   let prominent;
@@ -502,7 +518,7 @@ export function alertOverlay(chart, series, formatPrice) {
   const renderer = {
     draw(target) {
       target.useMediaCoordinateSpace(({ context: ctx, mediaSize: size }) => {
-        if (!items.length) return;
+        if (!items.length && !confirmations.length) return;
         const axis = chart.timeScale();
         const visible = axis.getVisibleLogicalRange();
         if (!visible) return;
@@ -524,19 +540,6 @@ export function alertOverlay(chart, series, formatPrice) {
           const y = series.priceToCoordinate(points[i][key]);
           if (y == null) continue;
           const focus = selected === keyOf(signal);
-          if (focus && signal.stage === 'fractal') {
-            const cx = axis.timeToCoordinate(signal.time);
-            const cy = series.priceToCoordinate(signal.price);
-            if (cx != null && cy != null) {
-              ctx.beginPath();
-              ctx.arc(cx, cy, 4, 0, Math.PI * 2);
-              ctx.fillStyle = '#275e9e';
-              ctx.fill();
-              ctx.strokeStyle = 'white';
-              ctx.lineWidth = 1.5;
-              ctx.stroke();
-            }
-          }
           if (focus && signal.stage === 'short') {
             const left = axis.timeToCoordinate(signal.setup_time);
             const level = series.priceToCoordinate(signal.level);
@@ -593,14 +596,20 @@ export function alertOverlay(chart, series, formatPrice) {
           const compact = chartLabel(signal);
           const full = compact +
             (focus && !signal.pending && space >= 1.5 ? '  ' + formatPrice(labelPrice(signal)) : '');
-          const options = full === compact ? [compact] : [full, compact];
+          placeLabel(signal, x, y, ink, focus, full === compact ? [compact] : [full, compact]);
+        }
+        function placeLabel(signal, x, y, ink, focus, options, confirmation = false) {
+          const top = signal.side === 'top';
+          const dir = top ? -1 : 1;
+          const key = top ? 'high' : 'low';
+          const i = signal.index;
           let box;
           // Put adjacent and same-pivot labels on separate rows, with a short horizontal
           // offset as a fallback near the top of the pane. Keep the actual marker fixed.
           for (const text of options) {
             const w = Math.ceil(ctx.measureText(text).width) + 10;
             if (w + 2 > size.width) continue;
-            const shifts = [0, -w / 2, w / 2];
+            const shifts = confirmation ? [w / 2 + 22, -w / 2 - 22, 0] : [0, -w / 2, w / 2];
             if (signal.labelSide) shifts.unshift(signal.labelSide * (w / 2 + 7));
             for (const shift of shifts) {
               const left = Math.max(1, Math.min(x + shift - w / 2, size.width - w - 1));
@@ -625,17 +634,48 @@ export function alertOverlay(chart, series, formatPrice) {
             }
             if (box) break;
           }
-          if (!box) continue;
+          if (!box) return;
           labels.push(box);
           ctx.strokeStyle = ink;
-          if (signal.labelSide || Math.abs(box.cy - y) > 27) {
+          if (confirmation || signal.labelSide || Math.abs(box.cy - y) > 27) {
+            if (confirmation) ctx.setLineDash([3, 3]);
+            ctx.lineWidth = 1;
             ctx.beginPath();
-            ctx.moveTo(x, y + dir * 10);
+            ctx.moveTo(x, y + dir * (confirmation ? 8 : 10));
             ctx.lineTo(Math.max(box.left + 5, Math.min(x, box.right - 5)), box.cy - dir * 9);
             ctx.stroke();
+            if (confirmation) ctx.setLineDash([]);
+          }
+        }
+        // Anchor to the confirming candle's open on the time axis, but label
+        // its close. Its pivot may already be outside the visible window.
+        for (const signal of confirmations) {
+          const x = axis.timeToCoordinate(signal.time);
+          const y = series.priceToCoordinate(signal.price);
+          if (x == null || y == null || x < 0 || x > size.width || y < 0 || y > size.height) continue;
+          const focus = selected === keyOf(signal);
+          const ink = '#1d63b5';
+          const r = focus ? 7 : space < 5 ? 3.5 : 5;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fillStyle = ink;
+          ctx.fill();
+          ctx.strokeStyle = 'white';
+          ctx.lineWidth = focus ? 2 : 1;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(x - r * 0.52, y);
+          ctx.lineTo(x - r * 0.14, y + r * 0.36);
+          ctx.lineTo(x + r * 0.54, y - r * 0.4);
+          ctx.lineWidth = focus ? 2 : 1.3;
+          ctx.stroke();
+          if (focus && formatTime) {
+            const text = heading(signal) + '确认 ' + formatTime(signal.closed_at);
+            placeLabel(signal, x, y, ink, focus, [text], true);
           }
         }
         // Draw text last so a neighbouring connector cannot run through it.
+        ctx.lineWidth = 1;
         for (const { left, cy, w, text, focus, ink, signal } of labels) {
           ctx.beginPath();
           ctx.roundRect(left, cy - 9, w, 18, 7);
@@ -656,11 +696,15 @@ export function alertOverlay(chart, series, formatPrice) {
     attached: ({ requestUpdate }) => { redraw = requestUpdate; },
     paneViews: () => [view],
   });
-  return (bars, alerts, activeKey) => {
+  return (bars, alerts, activeKey, showConfirmations = false) => {
     points = bars;
     selected = activeKey;
     prominent = prominentKeys(alerts, activeKey);
     const positions = new Map(bars.map((b, i) => [b.time, i]));
+    confirmations = showConfirmations ? alerts
+      .filter(s => s.stage === 'fractal' && positions.has(s.time))
+      .map(s => ({ ...s, index: positions.get(s.time) }))
+      .sort((a, b) => Number(keyOf(a) === activeKey) - Number(keyOf(b) === activeKey)) : [];
     items = alerts.map(s => ({ ...s, index: positions.get(markerTime(s)) }))
       .filter(s => s.index != null)
       .sort((a, b) => Number(keyOf(b) === activeKey) - Number(keyOf(a) === activeKey) ||

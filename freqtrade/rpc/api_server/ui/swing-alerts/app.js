@@ -1,11 +1,11 @@
 import { CandlestickSeries, HistogramSeries, LineSeries, LineStyle, createChart } from './chart.mjs';
 import {
   alertOverlay, chanMarkers, chanOverlay, chartLabel, followUp, freshCloses, heading, modeAlerts,
-  labelPrice, liveMove, macdColor, markerTime, pattern, pendingAlert,
+  labelPrice, liveMove, macdColor, markersAt, markerTime, newChanFractals, pattern, pendingAlert,
   divergencePoints, duration, filterSignals, icon, isStructure, keyOf, momentumNote, pollDelay, review,
   shortSummary, studyPane, studyPoints, summarize, tone, views,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, pivotKey, warningOutcome,
-} from './signals.js?view=chan';
+} from './signals.js?view=chan-confirm';
 import { localLogin } from './session.js';
 
 const byId = id => document.getElementById(id);
@@ -13,10 +13,12 @@ const symbol = byId('symbol');
 const login = byId('login');
 const connection = byId('connection');
 const embedded = window.frameElement?.id === 'ft-swing-viewer';
-const formatter = new Intl.DateTimeFormat('zh-CN', {
+const timeOptions = {
   timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
+};
+const formatter = new Intl.DateTimeFormat('zh-CN', timeOptions);
+const seenFormatter = new Intl.DateTimeFormat('zh-CN', { ...timeOptions, second: '2-digit' });
 const stamp = t => formatter.format(t * 1000);
 const volume = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 2 });
 const price = n => n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -51,10 +53,11 @@ const volumes = chart.addSeries(HistogramSeries, {
   lastValueVisible: false,
 });
 volumes.priceScale().applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
-const draw = alertOverlay(chart, candles, price);
+const draw = alertOverlay(chart, candles, price, stamp);
 const drawChan = chanOverlay(chart, candles);
 let inChan = new URLSearchParams(location.search).get('view') === 'chan';
-const chanLayers = { strokes: true, zones: true, all: false };
+const chanLayers = { strokes: true, zones: true, confirm: true, all: false };
+const chanSeen = new Map();
 let chanPane = 'off';
 let chanSide = 'all';
 const chartDescription = byId('chart').getAttribute('aria-label');
@@ -418,7 +421,7 @@ function drawAlerts() {
   drawChan(inChan ? data?.chan_price : null, chanLayers);
   if (inChan) {
     byId('preview').hidden = true;
-    draw(bars, alerts, keyOf(selected));
+    draw(bars, alerts, keyOf(selected), chanLayers.confirm);
     return;
   }
   renderRisk();
@@ -545,8 +548,28 @@ function explainStructure(s) {
   byId('follow').textContent = origin + ' 收盘的 K 线 · ' + location + zone;
 }
 
+function showConfirmation(s) {
+  const strip = byId('chan-confirmation');
+  strip.hidden = !inChan || !chanLayers.confirm || s?.stage !== 'fractal';
+  if (strip.hidden) {
+    strip.replaceChildren();
+    return;
+  }
+  const top = s.side === 'top';
+  const move = (100 * Math.abs(s.price / s.extreme - 1)).toFixed(2) + '%';
+  strip.replaceChildren(
+    element('strong', '✓ ' + heading(s) + '确认 ' + stamp(s.closed_at) + ' 北京时间'),
+    element('span', '收盘 ' + price(s.price)),
+    element('span', '等待 ' + s.delay_bars + ' 根（' + duration(s.delay_bars * data.seconds) + '）'),
+    element('span', (top ? '从高点回落 ' : '从低点反弹 ') + move),
+  );
+  const seen = chanSeen.get(keyOf(s));
+  if (seen) strip.append(element('span', '本页首次看到 ' + seenFormatter.format(seen)));
+}
+
 function inspect(alert, locate = false) {
   selected = alert;
+  showConfirmation(alert);
   byId('evidence').hidden = alert?.stage !== 'short';
   drawDivergence();
   drawAlerts();
@@ -654,13 +677,15 @@ function historyList(reset = false) {
     const button = element('button', '');
     button.dataset.key = keyOf(s);
     const line = element('div', '', 'row');
-    line.append(element('strong', icon(s) + ' ' + heading(s) + (inChan ? '分型' : ''), tone(s)),
-      element('b', price(labelPrice(s))));
+    line.append(element('strong', icon(s) + ' ' + heading(s) + (inChan ? '分型' : ''), tone(s)));
+    if (inChan) line.append(element('time', stamp(s.pivot_time) + ' 开盘'));
+    line.append(element('b', price(labelPrice(s))));
     const description = element('div', '', 'row');
     const risk = s.stage === 'risk';
     const notice = risk && observed.get(pivotKey(s));
     if (inChan) {
-      description.append(element('time', stamp(s.pivot_time) + ' 开盘'), element('time', stamp(s.closed_at) + ' 确认'));
+      description.classList.add('confirmation');
+      description.append(element('time', '✓ ' + stamp(s.closed_at) + ' 确认'), element('b', price(s.price)));
     } else {
       description.append(element('span', risk ? warningOutcome(s, data).text : pattern(s)),
         element('time', notice ? stamp(notice.at) + ' 提醒' : risk ? stamp(s.time) + ' 这根' : stamp(s.closed_at)));
@@ -686,6 +711,14 @@ function display(result) {
   live = true;
   const changed = first || result.closed_through !== data.closed_through ||
     result.lower_missing !== data.lower_missing;
+  const followChan = inChan && changed && keyOf(selected) === keyOf(visibleAlerts().at(-1));
+  if (inChan && changed) {
+    const seen = Date.now();
+    for (const s of newChanFractals(data, result)) {
+      if (!chanSeen.has(keyOf(s))) chanSeen.set(keyOf(s), seen);
+    }
+    for (const [key, at] of chanSeen) if (at < bars[0].time * 1000) chanSeen.delete(key);
+  }
   // The local study can be regenerated or removed in the middle of a candle.
   const researchChanged = !changed && JSON.stringify(result.research) !== JSON.stringify(data.research);
   data = result;
@@ -708,7 +741,7 @@ function display(result) {
     readings = new Map(data.oscillators.map(([time, ...values]) => [time, values]));
     macdReadings = new Map((data.macd ?? []).map(([time, ...values]) => [time, values]));
     renderStudy();
-    historyList(first || !!closes.length);
+    historyList(first || followChan || !!closes.length);
     if (first) range(locateShort ? selected?.time : undefined);
     locateShort = false;
   } else {
@@ -923,6 +956,8 @@ for (const button of byId('chan-tools').querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(chanLayers[layer]));
     byId('leg-key').hidden = !chanLayers.strokes;
     byId('zone-key').hidden = !chanLayers.zones;
+    byId('confirm-key').hidden = !chanLayers.confirm;
+    if (layer === 'confirm') showConfirmation(selected);
     if (layer === 'all') historyList();
     else drawAlerts();
   };
@@ -964,7 +999,7 @@ function syncMode() {
   byId('record-title').textContent = inChan ? '缠论分型' : '预警记录';
   byId('history').setAttribute('aria-label', inChan ? '点击分型定位极值 K 线' : '点击预警定位 K 线');
   byId('chart').setAttribute('aria-label', inChan ?
-    '缠论 K 线图。顶底标在极值处，蓝点为选中分型的确认收盘价。' : chartDescription);
+    '缠论 K 线图。顶底标在极值处，打开确认信号后蓝勾标在确认 K 线的收盘价。' : chartDescription);
   volumes.applyOptions({ visible: !inChan });
   candles.priceScale().applyOptions({ scaleMargins: { top: 0.16, bottom: inChan ? 0.2 : 0.28 } });
   byId('stages').hidden = !isStructure(mode);
@@ -1050,6 +1085,8 @@ symbol.onchange = () => {
 function changeMarket(locate = false) {
   locateShort = locate;
   observed.clear();
+  chanSeen.clear();
+  showConfirmation(null);
   shortGrid(data?.as_of ?? Math.floor(Date.now() / 1000));
   live = false;
   byId('preview').hidden = true;
@@ -1086,7 +1123,7 @@ function changeMarket(locate = false) {
 }
 chart.subscribeCrosshairMove(event => { hover = event.time; readout(); });
 chart.subscribeClick(event => {
-  const matches = visibleAlerts().filter(s => markerTime(s) === event.time);
+  const matches = markersAt(visibleAlerts(), event.time, inChan && chanLayers.confirm);
   const prior = selectedWarning();
   if (!matches.length && prior && prior.time === event.time) {
     stage = 'risk';

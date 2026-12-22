@@ -30,7 +30,15 @@ header { background: white; padding: 14px clamp(14px, 3vw, 54px); border-bottom:
 #chan-tools [aria-pressed="true"] { background: #e9f1fc; color: #27568b; border-color: #c2d7ef; }
 #chan-key { margin: 3px 18px 9px; column-gap: 16px; }
 #chan-key span { display: inline-flex; align-items: center; gap: 5px; }
-.confirm-dot::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #275e9e; }
+#confirm-key::before {
+  content: "✓"; color: white; background: #1d63b5; font: bold 10px/13px sans-serif;
+  text-align: center; width: 13px; height: 13px; border-radius: 50%;
+}
+#chan-confirmation {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 14px; margin: 0 16px 8px;
+  padding: 6px 10px; font-size: 12px; border-radius: 6px; background: #eff6ff; color: #385470;
+}
+#chan-confirmation strong { color: #174f92; font-size: 13px; }
 #leg-key::before { content: ""; width: 20px; border-top: 2px dashed #3267a7; }
 #zone-key::before { content: ""; width: 14px; height: 9px; background: #edf4fd; border: 1px solid #94b4d5; }
 #chan-summary { padding: 2px 16px 12px; font-size: 12px; line-height: 1.8; color: #536675; }
@@ -154,6 +162,8 @@ aside { display: flex; flex-direction: column; overflow: hidden; }
 #history > button:focus-visible { outline-offset: -3px; }
 #history .row { gap: 4px; }
 #history .row + .row { margin-top: 3px; font-size: 12px; color: var(--muted); }
+.chan-view #history .row:first-child time { color: var(--muted); font-size: 12px; }
+#history .row.confirmation { color: #1c5da5; }
 #history p { margin: 18px; color: var(--muted); }
 #inspector { margin-top: 14px; padding: 16px 20px; gap: 10px 22px; }
 #inspector h2 { white-space: nowrap; }
@@ -225,7 +235,7 @@ a { color: inherit; }
   #inspector { padding: 14px; }
 }
 @media (max-width: 640px) {
-  #band-strip, #risk-strip { margin-inline: 9px; gap: 5px; }
+  #band-strip, #risk-strip, #chan-confirmation { margin-inline: 9px; gap: 5px; }
   #method, #risk-levels > span:last-child { margin-left: 0; }
   #band-values, #risk-levels { gap: 3px 9px; }
   header { padding: 12px; gap: 10px; }
