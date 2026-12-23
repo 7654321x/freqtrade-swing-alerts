@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>多周期顶底预警 · Freqtrade</title>
-  <link rel="stylesheet" href="/swing-alerts/style.css?v=1.14">
-  <script type="module" src="/swing-alerts/app.js?v=1.14"></script>
+  <link rel="stylesheet" href="/swing-alerts/style.css?v=compact-rail">
+  <script type="module" src="/swing-alerts/app.js?v=compact-rail"></script>
 </head>
 <body>
   <header class="topbar">
@@ -123,6 +123,10 @@
           <div id="chart" role="img" aria-label="K 线和成交量。标注位于实际触发的 K 线，预警记录可逐条定位。"></div>
           <div class="chart-hud" id="chart-hud">
             <div class="readout" id="readout">正在获取 K 线…</div>
+            <div id="quant-strip" hidden>
+              <span id="quant-summary" role="status"></span>
+              <button id="quant-five">切换到 5m</button>
+            </div>
             <div id="chan-confirmation" role="status" aria-label="所选分型的确认时间和价格" hidden></div>
             <div id="band-values" aria-label="十字线所在 K 线的布林带"></div>
             <div id="risk-levels" role="status">正在计算本根预警位</div>
@@ -156,9 +160,9 @@
           <button data-mode="deep" aria-pressed="false" title="4H 价格行为，收回至少 1 倍均幅">4H 深度</button>
           <button data-mode="classic" aria-pressed="false" title="4H 价格行为，扫高回落、扫低收回或次根反转">4H 原版</button>
         </div>
-        <div id="quant-strip" hidden>
-          <span id="quant-summary" role="status"></span>
-          <button id="quant-five">切换到 5m</button>
+        <div id="trade-info" hidden>
+          <strong id="trade-title"></strong>
+          <div id="trade-prices"></div>
         </div>
         <div class="sidebar-scroll" id="sidebar-scroll">
           <section id="stats" hidden aria-label="后续满六根的预警复盘">
@@ -170,17 +174,17 @@
             <div class="row"><strong id="climate"></strong><span id="factor-time"></span></div>
             <p id="factor-note"></p><p id="forecast"></p>
           </section>
-          <section id="chan-summary" hidden aria-label="缠论结构统计">
-            <strong id="chan-count"></strong>
-            <p id="chan-note"></p>
-          </section>
-          <section id="inspector" aria-live="polite">
-            <h2 id="selected">预警详情</h2>
+          <details id="inspector">
+            <summary><span id="selected" aria-live="polite">预警详情</span></summary>
+            <section id="chan-summary" hidden aria-label="缠论结构统计">
+              <strong id="chan-count"></strong>
+              <span id="chan-note"></span>
+            </section>
             <div><strong id="explanation">选择一条记录，查看触发原因。</strong>
               <p id="momentum"></p><p id="divergence"></p>
               <p id="follow"></p></div>
             <div id="review" hidden><p id="extreme"></p><p id="after"></p></div>
-          </section>
+          </details>
           <div id="history" aria-label="点击预警定位 K 线"></div>
           <details id="lab">
             <summary>顶空研究 <span id="lab-market"></span><span id="lab-head">正在读取历史对照</span></summary>

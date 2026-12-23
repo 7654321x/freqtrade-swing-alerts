@@ -288,6 +288,19 @@ test('three panel tabs share one timeframe strip and keep the chan URL contract'
   assert.equal(panelFromQuery(''), 'boll');
 });
 
+test('review controls stay outside the collapsible sidebar and signal details can fold', () => {
+  const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
+    import.meta.url), 'utf8');
+  const chart = html.slice(html.indexOf('id="chart-stage"'), html.indexOf('<aside'));
+  const sidebar = html.slice(html.indexOf('<aside'), html.indexOf('</aside>'));
+  assert.match(chart, /id="quant-summary" role="status"/);
+  assert.match(chart, /id="quant-five"/);
+  assert.doesNotMatch(sidebar, /id="quant-(five|summary)"/);
+  assert.match(sidebar, /<details id="inspector">\s*<summary>.*id="selected"/);
+  assert.match(sidebar, /id="chan-summary"[\s\S]*?<\/details>\s*<div id="history"/);
+  assert.match(sidebar, /id="trade-prices"/);
+});
+
 test('sidebar toggle exposes its expanded state and persists a collapsed flag', () => {
   const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
     import.meta.url), 'utf8');

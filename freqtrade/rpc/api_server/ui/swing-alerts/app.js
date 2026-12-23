@@ -123,7 +123,7 @@ const draw = alertOverlay(chart, candles, price, stamp, () => badgeBounds, (ctx,
     t => chart.timeScale().timeToCoordinate(t), p => candles.priceToCoordinate(p), size, quantLayers, tradeId);
 });
 const levelRail = element('div', '', 'level-rail');
-byId('chart').append(levelRail);
+chartHost.after(levelRail);
 let lastLevels = '';
 const badgeLayer = element('div', '', 'chan-badges');
 byId('chart').append(badgeLayer);
@@ -134,7 +134,6 @@ const drawChan = chanOverlay(chart, candles, price, rows => {
   lastLevels = signature;
   levelRail.replaceChildren(...rows.map(row => {
     const tag = element('span', row.text);
-    tag.classList.toggle('merged', row.text.includes(' / '));
     tag.style.top = row.center + 'px';
     tag.style.color = row.color;
     return tag;
@@ -156,6 +155,9 @@ const drawChan = chanOverlay(chart, candles, price, rows => {
 });
 const initialPanel = panelFromQuery(location.search);
 let inChan = initialPanel !== 'boll';
+const detailOpen = { boll: true, chan: false };
+const inspector = byId('inspector');
+inspector.open = detailOpen[initialPanel] ?? false;
 const chanLayers = { advance:true, strokes: true, zones: true, confirm: true, all: false, levels: true, points: true, power: false };
 let chanView = initialPanel === 'quant' ? 'quant' : 'focus', tradeId = null, hits = [];
 const reviewing = () => inChan && chanView === 'quant';
@@ -584,8 +586,6 @@ function drawAlerts() {
   const alerts = visibleAlerts();
   const shown = inChan ? currentView() : null;
   const layers = reviewing() ? {zones:quantLayers.background, strokes:quantLayers.background} : chanLayers;
-  byId('chart').classList.toggle('has-levels', Boolean(inChan && layers.levels &&
-    (shown?.chan_price?.key_levels?.length || selected?.point)));
   const latest = inChan && live ? activePullback(data, selected, bars.at(-1)?.close) : null;
   const badges = chanBadges(shown, layers, price, stamp, live);
   drawChan(shown?.chan_price, layers, selected?.point, latest, badges,
@@ -871,9 +871,9 @@ function tradeHistory() {
   const active = trades.find(t => t.id === tradeId) ?? trades.at(-1);
   tradeId = active?.id;
   setText(byId('closed'), '单合约模拟 · 每笔 150 U / 初始 1,000 U · 含手续费和滑点，未计资金费');
-  setText(byId('chan-count'), active ? (active.side === 'long' ? '开多' : '开空') +
+  setText(byId('trade-title'), active ? (active.side === 'long' ? '开多' : '开空') +
     ' · ' + (active.pattern === 'turn' ? '反转' : '扫单') + '后突破 · ' + active.exit_reason : '暂无已平仓交易');
-  setText(byId('chan-note'), active ? '止损 ' + price(active.stop_price) + ' · 保本 ' +
+  setText(byId('trade-prices'), active ? '止损 ' + price(active.stop_price) + ' · 保本 ' +
     price(active.breakeven_price) + ' · 2.2R 目标 ' + price(active.target_price) : '');
   const rows = trades.slice().reverse().map(t => ({
     id: t.id, entry: t.entry_time,
@@ -897,6 +897,8 @@ function tradeHistory() {
 
 let historySig = '';
 function historyList(reset = false) {
+  const scroller = byId('sidebar-scroll');
+  if (reset) scroller.scrollTop = 0;
   if (reviewing()) return tradeHistory();
   const list = byId('history');
   const alerts = visibleAlerts().reverse();
@@ -923,7 +925,7 @@ function historyList(reset = false) {
   const sig = JSON.stringify([inChan, rows]);
   if (sig !== historySig) {
     historySig = sig;
-    const scroll = reset ? 0 : list.scrollTop;
+    const scroll = scroller.scrollTop;
     const buttons = rows.map((row, index) => {
       const button = element('button', '');
       button.dataset.key = row.key;
@@ -944,9 +946,8 @@ function historyList(reset = false) {
       return button;
     });
     list.replaceChildren(...(buttons.length ? buttons : [element('p', inChan ? '暂无此类分型' : '暂无此类预警')]));
-    list.scrollTop = scroll;
+    scroller.scrollTop = scroll;
   }
-  if (reset) list.scrollTop = 0;
   inspect((!reset && alerts.find(s => keyOf(s) === selectedKey)) || alerts[0]);
 }
 
@@ -1219,6 +1220,8 @@ for (const tab of byId('chart-types').querySelectorAll('button')) {
 function selectPanel(panel) {
   if (currentPanel(inChan, chanView) === panel) return;
   const wasReview = reviewing();
+  if (!wasReview) detailOpen[currentPanel(inChan, chanView)] = inspector.open;
+  inspector.open = detailOpen[panel] ?? false;
   const state = panelState(panel);
   inChan = state.inChan;
   chanView = state.chanView;
@@ -1321,6 +1324,7 @@ function syncMode() {
     '缠论 K 线图。顶底标在极值处，打开确认信号后蓝勾标在确认 K 线的收盘价。' : chartDescription);
   byId('quant-tools').hidden = !reviewing();
   byId('quant-strip').hidden = !reviewing();
+  byId('trade-info').hidden = !reviewing() || timeframe !== '5m';
   byId('quant-five').hidden = timeframe === '5m';
   if (reviewing()) {
     byId('record-title').textContent = '模拟成交';
@@ -1395,7 +1399,11 @@ switches('filters', item => {
   else side = item.side;
   historyList(true);
 });
-byId('latest').onclick = () => { range(); historyList(true); };
+byId('latest').onclick = () => {
+  tradeId = null;
+  range();
+  historyList(true);
+};
 byId('refresh').onclick = refresh;
 symbol.onchange = () => {
   shortSnapshots.clear();
@@ -1418,7 +1426,9 @@ function changeMarket(locate = false) {
   readoutSig = riskSig = historySig = tradeSig = '';
   for (const tile of shortTiles.values()) tile.sig = '';
   updateQuantSummary();
-  byId('chart').classList.remove('has-levels');
+  byId('sidebar-scroll').scrollTop = 0;
+  setText(byId('trade-title'), '');
+  setText(byId('trade-prices'), '');
   drawChan(null, chanLayers);
   setText(byId('chan-count'), '');
   setText(byId('chan-note'), '');
