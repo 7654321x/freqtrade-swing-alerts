@@ -6,7 +6,7 @@ from unittest import TestCase
 import numpy as np
 import pandas as pd
 
-from freqtrade.strategy.chan_price import price_structure
+from freqtrade.strategy.chan_price import detect_early_warning, price_structure
 from freqtrade.strategy.chan_signals import chan_analysis
 from freqtrade.strategy.chan_structure import (
     BOTTOM,
@@ -67,6 +67,24 @@ class PriceOnlyTests(TestCase):
     def draw(self, bars, until=None, mode="new"):
         as_of = bars.date.iloc[-1] + self.step if until is None else until
         return price_structure(bars, interval=self.step, as_of=as_of, stroke_mode=mode)
+
+    def test_live_early_break_and_late_fractal_are_disposable(self):
+        for sign, side in [(1, "top"), (-1, "bottom")]:
+            bars = self.bars(100 + sign * np.array([0, 1, 2, 3, 4]))
+            before = self.draw(bars)
+            date = bars.date.iloc[-1] + self.step
+            live = dict(
+                date=date, high=101 + sign * 3.5, low=99 + sign * 3.5, close=100 + sign * 3.5
+            )
+            self.assertIsNone(detect_early_warning(bars, live, self.step, date + self.step * 0.74))
+            late = detect_early_warning(bars, live, self.step, date + self.step * 0.75)
+            self.assertEqual((late["side"], late["reason"]), (side, "late_fractal"))
+            live.update(close=100, low=min(live["low"], 100), high=max(live["high"], 100))
+            fast = detect_early_warning(bars, live, self.step, date)
+            self.assertEqual((fast["side"], fast["reason"]), (side, "structure_break"))
+            self.assertIsNone(detect_early_warning(bars, live, self.step, date + self.step))
+            self.assertIsNone(detect_early_warning(bars, None, self.step, date))
+            self.assertEqual(self.draw(bars), before)
 
     def test_locked_breakout_survives_close_back_inside(self):
         path = [12]

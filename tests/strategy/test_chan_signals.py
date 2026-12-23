@@ -7,7 +7,12 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-from freqtrade.strategy.chan_signals import chan_analysis, classify, stroke_macd_area
+from freqtrade.strategy.chan_signals import (
+    chan_analysis,
+    classify,
+    compute_chase_and_pullback,
+    stroke_macd_area,
+)
 
 
 def sample(sign=1, seconds=300):
@@ -37,6 +42,16 @@ def sample(sign=1, seconds=300):
 
 
 class ChanSignalTests(TestCase):
+    def test_chase_boundaries_and_limit_prices(self):
+        for side, sign in [("short", -1), ("long", 1)]:
+            p = compute_chase_and_pullback(side, 100, 100 + sign * 1.5, None)
+            self.assertTrue(p["chase_risk"])
+            self.assertIsNone(p["drift_atr"])
+            self.assertAlmostEqual(p["pullback_382"], 100 + sign * 0.927)
+            self.assertAlmostEqual(p["pullback_500"], 100 + sign * 0.75)
+            self.assertTrue(compute_chase_and_pullback(side, 100, 100 + sign, 1)["chase_risk"])
+            self.assertFalse(compute_chase_and_pullback(side, 100, 100 + sign, 1.01)["chase_risk"])
+
     def test_all_six_events_and_entry_reference(self):
         for sign, kinds in [(1, ["1B", "3S", "2B"]), (-1, ["1S", "3B", "2S"])]:
             bars, step, macd = sample(sign)

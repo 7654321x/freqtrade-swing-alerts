@@ -39,6 +39,9 @@ class AlertTests(TestCase):
                     confirm_price=85,
                     extreme=87,
                     area_ratio=0.58,
+                    chase_risk=True,
+                    drift_pct=0.023,
+                    pullback_500=86,
                     invalidation_price=90,
                 )
                 snapshot.return_value = {
@@ -56,6 +59,8 @@ class AlertTests(TestCase):
                     ("chan_3S", alerts.iso_time(t - step), 85),
                 )
                 self.assertIn("0.58", event.text)
+                self.assertIn("偏离 2.30%", event.text)
+                self.assertIn("50%位 86", event.text)
                 self.assertIn("参考失效位 90", event.text)
                 self.assertEqual(
                     alerts.dispatch_events(events * 2, store, {"webhook": sender}), (1, 0)

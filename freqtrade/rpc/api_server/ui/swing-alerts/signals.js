@@ -481,7 +481,7 @@ const zoneLabels = { zg:'中枢上沿', zd:'中枢下沿', gg:'中枢最高价',
 export const levelLabel = level => zoneLabels[level.kind] ?? level.label;
 
 
-const levelRank = row => ({zg:1, zd:2, gg:3, dd:4, last_top:5, last_bottom:6, stop:7})[row.kind] ?? 99;
+const levelRank = row => ({zg:1, zd:2, gg:3, dd:4, last_top:5, last_bottom:6, stop:7, pullback:8})[row.kind] ?? 99;
 const byRank = (a,b) => levelRank(a) - levelRank(b);
 
 export function layoutLevels(rows, height, gap = 24) {
@@ -496,9 +496,39 @@ export function layoutLevels(rows, height, gap = 24) {
   });
 }
 
-export function chanOverlay(chart, series, format = String, renderLevels = () => {}) {
+export function chaseText(point, format) {
+  if (!Number.isFinite(point?.drift_pct)) return '';
+  const drift = '确认偏离 ' + (100 * point.drift_pct).toFixed(2) + '%' +
+    (Number.isFinite(point.drift_atr) ? '（' + point.drift_atr.toFixed(2) + ' 倍平均波幅）' : '');
+  return point.chase_risk ? drift + ' · 滞后偏大·建议回踩挂单 38.2%位 ' +
+    format(point.pullback_382) + ' / 50%位 ' + format(point.pullback_500) : drift;
+}
+
+export function chanBadges(data, layers, format, stamp) {
+  if (!data) return [];
+  const items = [];
+  const w = data.chan_early_warning;
+  if (layers.early && w && w.time === data.closed_through && data.as_of >= w.time &&
+      data.as_of < w.time + data.seconds) {
+    const top = w.side === 'top';
+    items.push({time:w.time, top, early:true, text:top ? '◇ 盘中顶预警' : '◇ 盘中底预警',
+      title:'未收盘 · ' + (w.reason === 'structure_break' ? '突破极值蜡烛范围' : '临近收盘形成分型')});
+  }
+  if (layers.nested) for (const p of [...(data.chan_nested ?? [])].reverse()) {
+    if (p.confirmed_at > data.as_of) continue;
+    const top = p.kind === 'nested_top_short';
+    const time = Math.floor((p.confirmed_at - 1) / data.seconds) * data.seconds;
+    items.push({time, top, early:false, text:top ? '套·顶空' : '套·底多',
+      title:p.lower_timeframe + ' · ' + stamp(p.confirmed_at) + ' 确认 ' +
+        format(p.confirm_price) + ' · 父周期失效位 ' + format(p.invalidation_price)});
+  }
+  return items;
+}
+
+export function chanOverlay(chart, series, format = String, renderLevels = () => {}, renderBadges = () => {}) {
+  let badges = [];
   let levels = [];
-  const color = level => ({ zg:'#ad4358', zd:'#087869', stop:'#ac580c' })[level.kind] ?? '#586d86';
+  const color = level => ({ zg:'#ad4358', zd:'#087869', stop:'#ac580c', pullback:'#8495b6' })[level.kind] ?? '#586d86';
   let graphic;
   let options;
   let redraw;
@@ -521,6 +551,18 @@ export function chanOverlay(chart, series, format = String, renderLevels = () =>
             ctx.strokeRect(left, top, right - left, bottom - top);
           }
         }
+        const placed = [];
+        for (const badge of badges) {
+          const px = x(badge.time), py = y(badge.anchor);
+          if (px == null || py == null || px < 0 || px > size.width || py < 0 || py > size.height) continue;
+          const pad = badge.early ? 44 : 25;
+          const left = Math.max(pad, Math.min(size.width-pad,px));
+          const top = Math.max(11,Math.min(size.height-11,py + (badge.top ? -1 : 1) * (badge.early ? 24 : 51)));
+          if (!placed.some(b => Math.abs(b.left-left) < pad+b.pad && Math.abs(b.top-top) < 21)) {
+            placed.push({...badge, left, top, pad});
+          }
+        }
+        renderBadges(placed);
         const rows = [];
         const groups = new Map();
         // Filter by visible time before combining, so a future alias cannot leak.
@@ -581,11 +623,16 @@ export function chanOverlay(chart, series, format = String, renderLevels = () =>
     attached: ({ requestUpdate }) => { redraw = requestUpdate; },
     paneViews: () => [view],
   });
-  return (geometry, layers, selectedPoint) => {
+  return (geometry, layers, selectedPoint, latest, markers = []) => {
+    badges = markers;
+    if (!geometry) renderBadges([]);
     levels = layers.levels ? [...(geometry?.key_levels ?? [])] : [];
     if (geometry && layers.levels && selectedPoint) {
       levels.push({ kind:'stop', label:'失效', price:selectedPoint.invalidation_price,
         since:selectedPoint.confirmed_at });
+    }
+    if (geometry && layers.levels && layers.points && latest?.chase_risk) {
+      levels.push({kind:'pullback', label:'回踩挂单 50%', price:latest.pullback_500, since:latest.confirmed_at});
     }
     if (!levels.length) renderLevels([]);
     graphic = geometry;

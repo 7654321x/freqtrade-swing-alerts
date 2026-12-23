@@ -183,6 +183,50 @@ def build_key_levels(zones, locked):
     return levels
 
 
+def detect_early_warning(closed_bars, live_bar, interval, now):
+    """Preview only the current candle without appending it to confirmed geometry."""
+    if live_bar is None or len(closed_bars) < 5:
+        return None
+    date = live_bar["date"]
+    if date != now.floor(interval) or live_bar.get("volume", 1) <= 0:
+        return None
+    recent = closed_bars.tail(5)
+    if (
+        recent.date.iloc[-1] + interval != date
+        or not recent.date.diff().iloc[1:].eq(interval).all()
+    ):
+        return None
+    elapsed = (now - date) / interval
+    price = float(live_bar["close"])
+    previous = recent.close.iloc[-1]
+
+    def warning(side, reason, extreme):
+        return dict(
+            side=side,
+            reason=reason,
+            time=int(date.timestamp()),
+            live_price=price,
+            pivot_extreme=float(extreme),
+            elapsed_ratio=round(elapsed, 3),
+        )
+
+    top = recent.iloc[::-1].loc[lambda x: x.high == x.high.max()].iloc[0]
+    bottom = recent.iloc[::-1].loc[lambda x: x.low == x.low.min()].iloc[0]
+    if price < top.low <= previous:
+        return warning(TOP, "structure_break", top.high)
+    if price > bottom.high >= previous:
+        return warning(BOTTOM, "structure_break", bottom.low)
+    if elapsed >= 0.75:
+        start = closed_bars.date.diff().ne(interval).to_numpy().nonzero()[0][-1]
+        tail = closed_bars.iloc[start:]
+        for _, t, pivot in _indexed_fractals(
+            [*tail.high, live_bar["high"]], [*tail.low, live_bar["low"]]
+        ):
+            if t == len(tail):
+                return warning(pivot.side, "late_fractal", pivot.price)
+    return None
+
+
 def price_structure(
     candles: pd.DataFrame,
     *,

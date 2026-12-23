@@ -7,6 +7,8 @@ from math import isfinite
 import ccxt
 import pandas as pd
 
+from freqtrade.strategy.chan_nesting import nested_early_signals, parent_timeline
+from freqtrade.strategy.chan_price import detect_early_warning
 from freqtrade.strategy.chan_signals import chan_analysis
 from freqtrade.strategy.chan_structure import LOWER, SECONDS, chan_chart
 from freqtrade.strategy.price_action import WARMUP
@@ -16,12 +18,14 @@ logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=32)
-def _lower_bars(symbol: str, timeframe: str, end: int) -> dict:
+def _lower_bars(symbol: str, timeframe: str, end: int, begin: int | None = None) -> dict:
     """Fetch at most 500 closed parent intervals. Cache by the last close, not poll time."""
     step = SECONDS[LOWER[timeframe]]
     client = ccxt.binanceusdm({"timeout": 5500})
     result = {}
-    for start in range(end - 500 * SECONDS[timeframe], end, 1000 * step):
+    if begin is None:
+        begin = end - 500 * SECONDS[timeframe]
+    for start in range(begin, end, 1000 * step):
         stop = min(start + 1000 * step, end)
         rows = client.fapiPublicGetKlines(
             {
@@ -67,7 +71,7 @@ def _aligned_means(bars: pd.DataFrame, timeframe: str, lower: dict) -> dict:
     return result
 
 
-def chan_snapshot(bars, timeframe, now, *, stroke_mode="new", chart=None):
+def chan_snapshot(bars, timeframe, now, *, stroke_mode="new", chart=None, lower=None):
     """Shared by summary tiles, the chart and the opt-in notifier without sub-bar requests."""
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
     closed = bars.loc[bars.date + interval <= now].tail(500)
@@ -76,10 +80,29 @@ def chan_snapshot(bars, timeframe, now, *, stroke_mode="new", chart=None):
     visible = closed.iloc[WARMUP:]
     if "volume" in visible:
         visible = visible.loc[visible.volume.gt(0)]
-    result = chan_analysis(visible, interval, now, chart["macd"], stroke_mode)
+    changes = {} if lower else None
+    result = chan_analysis(visible, interval, now, chart["macd"], stroke_mode, changes=changes)
+    result.update(chan_nested=[], chan_early_warning=None)
     if visible.empty or visible.date.iloc[-1] + interval != now.floor(interval):
         result["chan_price"]["key_levels"] = []
         result["chan_position"] = "none"
+        return result
+    live = bars.loc[bars.date == now.floor(interval)]
+    if len(live) == 1:
+        result["chan_early_warning"] = detect_early_warning(visible, live.iloc[0], interval, now)
+    if lower:
+        child = pd.DataFrame(
+            [
+                (pd.Timestamp(t, unit="s", tz="UTC"), *ohlc)
+                for t, ohlc in sorted(lower.items())
+                if t >= visible.date.iloc[0].timestamp()
+            ],
+            columns=["date", "open", "high", "low", "close"],
+        )
+        parent = dict(timeframe=timeframe, bands=parent_timeline(visible, interval, changes))
+        result["chan_nested"] = nested_early_signals(
+            parent, child, pd.Timedelta(seconds=SECONDS[LOWER[timeframe]]), now
+        )
     return result
 
 
@@ -97,16 +120,22 @@ def structure_snapshot(
     closed = bars.loc[bars.date + interval <= now].tail(500)
     end = now.floor(interval)
     means = {}
+    lower = {}
     if not closed.empty and closed.date.iloc[-1] + interval == end:
         try:
             lower = _lower_bars(symbol, timeframe, int(end.timestamp()))
             means = _aligned_means(closed, timeframe, lower)
+            # A closed-parent cache alone cannot contain any intraperiod confirmations.
+            child_end = int(now.floor(pd.Timedelta(seconds=SECONDS[LOWER[timeframe]])).timestamp())
+            if lower and child_end > end.timestamp():
+                lower = lower | _lower_bars(symbol, timeframe, child_end, int(end.timestamp()))
         except (ccxt.BaseError, TypeError, ValueError, IndexError, OverflowError) as error:
+            lower = {}
             logger.warning("No %s confirmation for %s: %s", LOWER[timeframe], symbol, error)
     chart = chan_chart(closed, timeframe, as_of=now, lower_means=means, breaches=breaches)
     return {
         **chart,
-        **chan_snapshot(closed, timeframe, now, stroke_mode=stroke_mode, chart=chart),
+        **chan_snapshot(bars, timeframe, now, stroke_mode=stroke_mode, chart=chart, lower=lower),
         "lower_timeframe": LOWER[timeframe],
         "lower_missing": len(closed) - len(means),
     }

@@ -1,6 +1,9 @@
 """Causal Chan observations. The price engine alone decides where each leg ends."""
 
+from math import isfinite
+
 from freqtrade.strategy.chan_price import price_structure
+from freqtrade.strategy.swing_factors import closed_atr_series
 
 
 KINDS = frozenset(f"{n}{side}" for n in range(1, 4) for side in "SB")
@@ -76,7 +79,29 @@ def classify(leg, locked, zone, retrace_extreme):
     return None
 
 
-def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new"):
+def compute_chase_and_pullback(side, extreme, confirm_price, closed_atr):
+    delta = extreme - confirm_price
+    pct = abs(delta) / extreme
+    ratio = (
+        abs(delta) / closed_atr if closed_atr and isfinite(closed_atr) and closed_atr > 0 else None
+    )
+    return dict(
+        drift_pct=pct,
+        drift_atr=ratio,
+        chase_risk=bool(pct >= 0.015 or (ratio is not None and ratio >= 1)),
+        pullback_382=round(confirm_price + delta * 0.382, 8),
+        pullback_500=round(confirm_price + delta * 0.5, 8),
+    )
+
+
+def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new", *, changes=None):
+    closed = bars.loc[bars.date + interval <= as_of]
+    if "volume" not in closed:
+        closed = closed.assign(volume=1)
+    atr = {
+        int((date + interval).timestamp()): value
+        for date, value in zip(closed.date, closed_atr_series(closed, interval), strict=True)
+    }
     seconds = int(interval.total_seconds())
     macd = {t: values for t, *values in macd_rows if t + seconds <= as_of.timestamp()}
     extremes = {
@@ -89,6 +114,8 @@ def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new"):
 
     def observe(leg, locked, zone):
         # Only the provisional tail can change. Copy every emitted decision.
+        if changes is not None:
+            changes[leg["confirmed_at"]] = ([zone.copy()] if zone else [], locked[-2:])
         up = leg["to_price"] > leg["from_price"]
         leg["macd_area"], leg["dif_extreme"] = stroke_macd_area(leg, macd, seconds)
         leg["area_ratio"] = _ratio(leg, locked[-2]) if len(locked) >= 2 else None
@@ -116,6 +143,12 @@ def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new"):
         emitted.add(key)
         signals.append(
             dict(
+                **compute_chase_and_pullback(
+                    "short" if up else "long",
+                    leg["to_price"],
+                    leg["confirm_price"],
+                    atr.get(leg["confirmed_at"]),
+                ),
                 kind=kind,
                 side="short" if up else "long",
                 pivot_time=leg["end"],

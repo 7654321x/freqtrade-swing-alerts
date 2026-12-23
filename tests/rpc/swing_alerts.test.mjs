@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  areaText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  areaText, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
@@ -812,6 +812,14 @@ test('axis levels and selected invalidation appear only from confirmation onward
   assert.deepEqual(labels(),['中枢上沿 / 前高 10.0000000001']);
   assert.equal(lines,2);
   assert.equal(rows[0].color,'#ad4358');
+  const point = {drift_pct:.02,chase_risk:true,pullback_382:98.764,pullback_500:99,confirmed_at:20};
+  assert.match(chaseText({...point,drift_atr:1.25},String),/1.25 倍平均波幅/);
+  assert.match(chaseText(point,String),/2.00%.*38.2%位 98.764.*50%位 99/);
+  update(geometry,{levels:true,points:true},undefined,point);
+  assert.deepEqual(labels(),['中枢下沿 8','回踩挂单 50% 99']);
+  update(geometry,{levels:true,points:true},undefined,{...point,chase_risk:false});
+  assert.deepEqual(labels(),['中枢下沿 8']);
+  assert.deepEqual(layoutLevels(['pullback','zd','zg'].map((kind,y)=>({kind,y})),48).map(r=>r.kind),['zd','zg']);
   update(geometry,{levels:false});
   assert.deepEqual(labels(),[]);
 });
@@ -838,4 +846,22 @@ test('Chinese zone labels leave trading signals and other price levels unchanged
     ['中枢上沿','中枢下沿','中枢最高价','中枢最低价']);
   assert.equal(levelLabel({kind:'high',label:'前高'}),'前高');
   for (const kind of ['1S','2S','3S','1B','2B','3B']) assert.equal(chartLabel({point:{kind}}),kind);
+});
+
+test('intrabar preview expires independently of child fractals and parent history', () => {
+  const data = {seconds:3600, closed_through:3600, as_of:5400,
+    chan_early_warning:{side:'top',time:3600,reason:'structure_break'},
+    chan_nested:[{kind:'nested_bottom_long',lower_timeframe:'15m',confirmed_at:5400,
+      confirm_price:101,invalidation_price:98},{confirmed_at:6300}]};
+  const original = structuredClone(data);
+  const read = (early,nested,as_of=5400)=>chanBadges({...data,as_of},{early,nested},String,String);
+  const [live, child] = read(true,true);
+  assert.equal(live.text,'◇ 盘中顶预警');
+  assert.equal(child.text,'套·底多');
+  assert.equal(child.time,3600);
+  assert.match(child.title,/15m.*101.*98/);
+  assert.deepEqual(read(false,true),[child]);
+  assert.deepEqual(read(true,false,7200),[]);
+  assert.deepEqual(read(false,false),[]);
+  assert.deepEqual(data,original);
 });

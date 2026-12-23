@@ -151,6 +151,13 @@ main { width: min(100%, 1880px); margin: auto; padding: 20px clamp(12px, 2.4vw, 
 #risk-levels { flex: 1 1 325px; gap: 3px 18px; }
 #risk-levels > span:last-child { margin-left: auto; }
 #band-values b, #risk-levels b { font-weight: 600; }
+.chan-badges { position:absolute; inset:0; pointer-events:none; z-index:3; overflow:hidden; }
+.chan-badges span { position:absolute; transform:translate(-50%,-50%); font-size:11px; font-weight:600;
+  border:1px solid currentColor; border-radius:5px; padding:1px 4px; background:#fff; white-space:nowrap;
+  pointer-events:auto; cursor:help; color:#08766d; }
+.chan-badges .sell { color:#b23953; }
+.chan-badges .early { color:#007b83; border-style:dashed; }
+.chan-badges .early.sell, .chase-risk { color:#b14a00; font-weight:700; }
 .level-rail { display: none; }
 @media (min-width: 960px) {
   #chart.has-levels { margin-right: 146px; }

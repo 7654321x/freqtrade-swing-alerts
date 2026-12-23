@@ -51,10 +51,26 @@ class ChanMarketTests(TestCase):
                 self.assertEqual(summary["chan_position"], full["chan_position"])
                 self.assertEqual(full["chan_price"]["stroke_mode"], mode)
                 self.assertNotIn("candles", summary)
+                self.assertIn("chan_early_warning", full)
+                self.assertEqual(full["chan_nested"], [])
+                self.assertIn("pullback_500", full["chan_signals"][-1])
                 self.assertTrue(
                     all(s["confirmed_at"] <= now.timestamp() for s in full["chan_signals"])
                 )
                 self.assertTrue(all(v["price"] < 900 for v in full["chan_price"]["key_levels"]))
+
+    def test_open_parent_loads_only_completed_children_after_cached_history(self):
+        bars = path("1h")
+        end = bars.date.iloc[-1]
+        now = end + pd.Timedelta("37min")
+        start = int(end.timestamp())
+        history = microbars(bars.iloc[:-1], "1h")
+        latest = {start: (100, 101, 99, 100), start + 900: (100, 102, 99, 101)}
+        with patch("freqtrade.rpc.chan_market._lower_bars", side_effect=[history, latest]) as read:
+            result = structure_snapshot("ETHUSDT", "1h", bars, now)
+        self.assertEqual(read.call_args.args, ("ETHUSDT", "1h", start + 1800, start))
+        self.assertTrue(all(s["confirmed_at"] <= start + 1800 for s in result["chan_nested"]))
+        self.assertNotIn(start, history)
 
     def test_macd_is_separate_from_the_original_indicator_columns(self):
         bars = path("15m", [(101, 106, 98, 105)] * 15)
@@ -97,6 +113,7 @@ class ChanMarketTests(TestCase):
         bars = path()
         result = structure_snapshot("ETHUSDT", "4h", bars, bars.date.iloc[-1] + pd.Timedelta("4h"))
         self.assertEqual(result["lower_missing"], len(bars))
+        self.assertEqual(result["chan_nested"], [])
         self.assertEqual({e["stage"] for e in result["structure"]}, {"watch", "local"})
         self.assertTrue(result["chan_price"]["fractals"])
         get.assert_called_once()

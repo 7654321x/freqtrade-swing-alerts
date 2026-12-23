@@ -81,6 +81,11 @@ def chan_events(symbol, timeframe, bars, now, enabled):
             f"缠论 {kind} · {iso_time(through)} 收盘 · 极值 {s['extreme']:.12g}"
             f" · 力度比 {ratio} · 参考失效位 {s['invalidation_price']:.12g}"
         )
+        if s.get("chase_risk"):
+            summary += (
+                f"\n滞后偏大(偏离 {s['drift_pct']:.2%}) · 建议回踩挂单"
+                f" 50%位 {s['pullback_500']:.12g}"
+            )
         events.append(
             AlertEvent(
                 symbol,
