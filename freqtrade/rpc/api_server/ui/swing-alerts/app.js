@@ -6,14 +6,36 @@ import {
   divergencePoints, duration, filterSignals, icon, isStructure, keyOf, momentumNote, pollDelay, review,
   shortSummary, studyPane, studyPoints, summarize, tone, views,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, pivotKey, warningOutcome,
+  currentPanel, panelFromQuery, panelState, sidebarCollapsed,
 } from './signals.js?view=chan-structure';
 import { localLogin } from './session.js';
 
 const byId = id => document.getElementById(id);
+const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 const symbol = byId('symbol');
 const login = byId('login');
 const connection = byId('connection');
 const embedded = window.frameElement?.id === 'ft-swing-viewer';
+const sidebarToggle = byId('sidebar-toggle');
+const sidebar = byId('sidebar');
+const workspace = byId('workspace');
+const sidebarKey = 'swing:sidebar-collapsed';
+let sidebarHidden = false;
+try { sidebarHidden = sidebarCollapsed(localStorage.getItem(sidebarKey)); } catch { sidebarHidden = false; }
+function applySidebar() {
+  workspace.classList.toggle('sidebar-collapsed', sidebarHidden);
+  sidebar.inert = sidebarHidden;
+  sidebarToggle.setAttribute('aria-expanded', String(!sidebarHidden));
+  sidebarToggle.setAttribute('aria-label', sidebarHidden ? '展开侧栏' : '收起侧栏');
+  sidebarToggle.title = sidebarHidden ? '展开侧栏' : '收起侧栏';
+  setText(sidebarToggle, sidebarHidden ? '›' : '‹');
+}
+applySidebar();
+sidebarToggle.onclick = () => {
+  sidebarHidden = !sidebarHidden;
+  applySidebar();
+  try { localStorage.setItem(sidebarKey, sidebarHidden ? '1' : '0'); } catch { /* storage unavailable */ }
+};
 const timeOptions = {
   timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -25,8 +47,12 @@ const volume = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFrac
 const price = n => n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const up = '#009879';
 const down = '#df4561';
-const chart = createChart(byId('chart'), {
-  autoSize: true,
+const chartStage = byId('chart-stage');
+const chartHost = byId('chart');
+const chart = createChart(chartHost, {
+  autoSize: false,
+  width: Math.max(300, chartStage.clientWidth),
+  height: Math.max(240, chartStage.clientHeight),
   layout: { textColor: '#687b87', fontSize: 12, attributionLogo: true },
   grid: { vertLines: { color: '#f0f3f5' }, horzLines: { color: '#e9eef0' } },
   rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.16, bottom: 0.28 } },
@@ -37,6 +63,43 @@ const chart = createChart(byId('chart'), {
   },
   localization: { timeFormatter: stamp },
 });
+let chartWidth = 0, chartHeight = 0, resizeFrame = 0;
+// Lightweight Charts 5.2 returns the whole plot height (all panes) from
+// pane.getHeight(), so read the study pane's top from the pane table instead.
+function studyPaneTop() {
+  const rows = chartHost.querySelectorAll('.tv-lightweight-charts > table > tbody > tr');
+  if (rows.length < 4) return null;
+  const hostTop = chartHost.getBoundingClientRect().top;
+  return Math.round(rows[2].getBoundingClientRect().top - hostTop);
+}
+function positionStudyHud() {
+  const hud = byId('study-hud');
+  if (activePane === 'off' || chart.panes().length < 2) {
+    hud.hidden = true;
+    return;
+  }
+  hud.hidden = false;
+  const top = studyPaneTop();
+  if (top != null) hud.style.top = top + 'px';
+}
+function layoutChart() {
+  resizeFrame = 0;
+  const width = chartHost.clientWidth, height = chartHost.clientHeight;
+  if (!width || !height) return;
+  if (width !== chartWidth || height !== chartHeight) {
+    chartWidth = width;
+    chartHeight = height;
+    chart.resize(width, height);
+    requestAnimationFrame(positionStudyHud);
+  }
+  positionStudyHud();
+}
+const resizeObserver = new ResizeObserver(() => {
+  if (!resizeFrame) resizeFrame = requestAnimationFrame(layoutChart);
+});
+resizeObserver.observe(chartStage);
+resizeObserver.observe(chartHost);
+requestAnimationFrame(layoutChart);
 const bandSeries = [
   ['upper', '上轨', '#bf516b'], ['mid', '中轨', '#506eab'], ['lower', '下轨', '#078975'],
 ].map(([key, label, color]) => ({
@@ -91,9 +154,10 @@ const drawChan = chanOverlay(chart, candles, price, rows => {
   badgeLayer.replaceChildren(...badges.nested.map(makeBadge));
   if (badges.early) badgeLayer.append(makeBadge(badges.early));
 });
-let inChan = new URLSearchParams(location.search).get('view') === 'chan';
+const initialPanel = panelFromQuery(location.search);
+let inChan = initialPanel !== 'boll';
 const chanLayers = { advance:true, strokes: true, zones: true, confirm: true, all: false, levels: true, points: true, power: false };
-let chanView = 'focus', tradeId = null, hits = [];
+let chanView = initialPanel === 'quant' ? 'quant' : 'focus', tradeId = null, hits = [];
 const reviewing = () => inChan && chanView === 'quant';
 const quantLayers = {trades:true, vetoed:true, tradeLevels:true, background:false};
 const tip = element('div', '', 'quant-tip');
@@ -197,61 +261,63 @@ function element(tag, text, className = '') {
   return node;
 }
 
-for (const tab of [...byId('intervals').querySelectorAll('button')].reverse()) {
-  const tf = tab.dataset.tf;
-  const button = element('button', '');
-  const label = element('b', tab.textContent);
-  const state = element('span', '加载中');
-  label.append(state);
-  const line = element('small', '');
-  button.append(label, line);
-  button.dataset.shortTf = tf;
+for (const button of byId('short-grid').querySelectorAll('button[data-tf]')) {
+  const tf = button.dataset.tf;
+  const name = button.querySelector('.tf-name');
+  const detail = button.querySelector('.tf-detail');
+  const state = button.querySelector('.tf-state');
   button.onclick = () => {
-    if (!inChan) return chooseShort(tf);
-    if (tf === timeframe) return byId('latest').click();
-    byId('intervals').querySelector('[data-tf="' + tf + '"]').click();
+    if (tf === timeframe) {
+      byId('latest').click();
+      return;
+    }
+    selectTimeframe(tf, !inChan && mode === 'short');
   };
-  byId('short-grid').append(button);
-  shortTiles.set(tf, { button, state, line, title: tab.textContent });
+  shortTiles.set(tf, { button, detail, state, label: name.textContent, sig: '' });
 }
 
 function shortGrid(now) {
-  let available = 0, current = 0;
-  for (const [tf, { button, state, line }] of shortTiles) {
+  for (const [tf, tile] of shortTiles) {
+    const { button, detail, state } = tile;
     const item = (inChan ? chanSummary : shortSummary)(shortSnapshots.get(tf), symbol.value, tf, now);
     const problem = shortErrors.get(tf);
-    button.setAttribute('aria-pressed', String((inChan || mode === 'short') && tf === timeframe));
-    button.dataset.current = String(item?.age === 0);
-    button.dataset.error = String(!!problem);
-    button.title = problem || '查看 ' + tf + (inChan ? ' 缠论结构' : ' 顶空信号') + ' · 北京时间 · 仅看盘';
+    const pressed = tf === timeframe;
+    let title, detailText, stateText, side = '';
     if (!item) {
-      state.textContent = problem ? '未更新' : '加载中';
-      line.textContent = problem ? '等待重试' : '核对收盘中';
-      continue;
-    }
-    available++;
-    if (item.age === 0) current++;
-    if (inChan) {
-      state.textContent = item.position;
+      detailText = problem ? '未更新' : '加载中';
+      stateText = problem ? '等待重试' : '';
+      title = problem || tile.label + ' · 正在核对收盘';
+    } else if (inChan) {
+      stateText = item.position;
       const p = item.latest;
-      if (p) {
-        const tag = element('span', p.kind + ' ' + price(p.extreme));
-        tag.dataset.side = p.side;
-        line.replaceChildren(tag, element('span', stamp(p.confirmed_at)));
-        button.title = tf + ' · ' + p.kind + ' · ' + stamp(p.confirmed_at) + ' 收盘确认 ' +
-          price(p.confirm_price) + ' · 参考失效 ' + price(p.invalidation_price);
-      } else line.textContent = '暂无买卖点';
-      continue;
+      side = p?.side ?? '';
+      detailText = p ? p.kind + ' ' + price(p.extreme) : '暂无买卖点';
+      title = p ? tile.label + ' · ' + p.kind + ' · ' + stamp(p.confirmed_at) +
+        ' 收盘确认 ' + price(p.confirm_price) + ' · 参考失效 ' + price(p.invalidation_price) :
+        tile.label + ' · ' + item.position + ' · 暂无买卖点';
+    } else if (item.age == null) {
+      detailText = '暂无顶空';
+      stateText = '';
+      title = tile.label + ' · 本段未触发';
+    } else {
+      const age = item.age === 0 ? '本根触发' : item.age + ' 根前';
+      detailText = age + ' ' + price(item.latest.price);
+      stateText = stamp(item.latest.closed_at).slice(-5);
+      title = tile.label + ' · ' + age + ' · ' + stamp(item.latest.closed_at) + ' 收盘 ' + price(item.latest.price);
     }
-    state.textContent = item.age == null ? '暂无顶空' :
-      item.age === 0 ? '本根触发' : item.age + ' 根前';
-    if (item.latest) {
-      line.replaceChildren(element('span', stamp(item.latest.closed_at)),
-        element('span', price(item.latest.price)));
-    } else line.textContent = '本段未触发';
+    const current = item?.age === 0;
+    const sig = JSON.stringify([title, detailText, stateText, side, pressed, !!problem, current]);
+    if (tile.sig === sig) continue;
+    tile.sig = sig;
+    button.title = title;
+    button.setAttribute('aria-pressed', String(pressed));
+    button.dataset.current = String(current);
+    button.dataset.error = String(!!problem);
+    setText(detail, detailText);
+    setText(state, stateText);
+    if (side) detail.dataset.side = side;
+    else delete detail.dataset.side;
   }
-  byId('short-count').textContent = inChan ? '本根确认 ' + current + ' · 已核对 ' + available + '/5' : available === shortTiles.size ?
-    '本根触发 ' + current + ' / ' + available + ' · 北京' : '已核对 ' + available + ' / ' + shortTiles.size;
 }
 
 // The main chart already has its full history. Fetch other intervals only on a
@@ -290,19 +356,19 @@ function renderLab() {
   }
   const period = report.periods[timeframe];
   const active = period.returns[labVariant];
-  const title = shortTiles.get(timeframe).title;
+  const title = shortTiles.get(timeframe).label;
   const name = labVariant === 'base' ? '全部顶空' : '跳过上涨中';
   const verdict = active.n < 30 ? '样本不足 30 笔' : '胜率 ' + active.win_pct.toFixed(1) + '%';
   byId('lab-head').textContent = title + ' · ' + name + ' · ' + active.n +
     ' 笔 · ' + verdict + '　' + (byId('lab').open ? '收起对照' : '展开五周期对照');
   byId('lab-period').textContent = '历史测试 · ' + isoDay(report.from) + ' 至 ' +
-    isoDay(report.cutoff - 1) + ' UTC · 仅看盘';
+    isoDay(report.cutoff - 1) + ' UTC';
   for (const [tf, tile] of shortTiles) {
     const row = element('tr', '');
     if (tf === timeframe) row.className = 'lab-active';
     const head = element('th', '');
     head.scope = 'row';
-    const link = element('button', tile.title);
+    const link = element('button', tile.label);
     link.title = '查看该周期的顶空图表';
     link.onclick = () => chooseShort(tf);
     head.append(link);
@@ -332,18 +398,22 @@ function renderBands() {
   }
 }
 
+let riskSig = '';
 function renderRisk() {
   const node = byId('risk-levels');
+  const bollMode = signalMode() === 'boll';
+  node.hidden = byId('risk-switch').hidden = !bollMode;
+  if (!bollMode) return;
   const levels = data?.boll?.levels;
   const bar = bars.at(-1);
-  byId('risk-strip').hidden = signalMode() !== 'boll';
-  byId('risk-strip').dataset.active = String(!!(watching() && live && data?.boll.live.length));
-  if (!watching()) node.textContent = '仅保留收盘确认，历史回放仍可查看';
-  else if (!data) node.textContent = '正在计算本根预警位';
-  else if (!live) node.textContent = '行情未更新，盘中预警暂停';
-  else if (!levels) node.textContent = '等待连续有效行情，暂不提醒';
+  const active = !!(watching() && live && data?.boll.live.length);
+  let message, fields = null;
+  if (!watching()) message = '仅保留收盘确认，历史回放仍可查看';
+  else if (!data) message = '正在计算本根预警位';
+  else if (!live) message = '行情未更新，盘中预警暂停';
+  else if (!levels) message = '等待连续有效行情，暂不提醒';
   else {
-    const fields = ['top', 'bottom'].map(key => {
+    fields = ['top', 'bottom'].map(key => {
       const top = key === 'top';
       const hit = data.boll.live.some(s => s.side === key);
       const distance = 100 * (levels[key] / bar.close - 1);
@@ -353,58 +423,90 @@ function renderRisk() {
       const state = hit ? (notice ? stamp(notice.at).slice(-5) + ' 已提醒' : '已触发') :
         levels.quiet[key] ? '同向暂停' : passed ? '已触价' :
         (distance >= 0 ? '+' : '') + distance.toFixed(2) + '%';
-      const item = element('span', (top ? '上方 ' : '下方 '), hit ? 'risk-hit' : '');
-      item.append(element('b', price(levels[key]), key), ' · ' + state);
-      return item;
+      return { side: key, value: price(levels[key]), hit, state };
     });
-    const status = levels.twoSided ? '双向触及，本根不确认' :
+    message = levels.twoSided ? '双向触及，本根不确认' :
       data.boll.live.length ? '盘中触发，尚未确认' :
       '振幅 ' + price(bar.high - bar.low) + ' / ' + price(1.5 * levels.unit);
-    node.replaceChildren(...fields, element('span', status));
   }
+  const sig = JSON.stringify([active, message, fields]);
+  if (sig === riskSig) return;
+  riskSig = sig;
+  node.dataset.active = String(active);
+  if (!fields) {
+    node.textContent = message;
+    return;
+  }
+  const items = fields.map(field => {
+    const item = element('span', (field.side === 'top' ? '上方 ' : '下方 '), field.hit ? 'risk-hit' : '');
+    item.append(element('b', field.value, field.side), ' · ' + field.state);
+    return item;
+  });
+  node.replaceChildren(...items, element('span', message));
 }
 
+let readoutSig = '';
 function readout() {
   const bar = bars.find(b => b.time === hover) ?? bars.at(-1);
   if (!bar) return;
   const band = data.boll.lines.get(bar.time);
-  const valuesNode = byId('band-values');
-  valuesNode.hidden = !showBands;
-  if (band) {
-    const values = bandSeries.map(({ key, label, color }) => {
-      const text = element('b', label + ' ' + price(band[key]));
-      text.style.color = color;
-      return text;
-    });
-    valuesNode.replaceChildren(...values, element('span', bar.time === data.closed_through ? '实时' : '收盘'));
-  } else valuesNode.textContent = '需连续 20 根行情';
   const pieces = [
     stamp(bar.time) + (bar.time === data.closed_through ? ' · 未收盘' : ' · 开盘'),
     '开 ' + price(bar.open), '高 ' + price(bar.high), '低 ' + price(bar.low),
     '收 ' + price(bar.close),
   ];
   if (!inChan) pieces.push('量 ' + volume.format(bar.volume));
+  const bands = band ? bandSeries.map(({ key, label, color }) => ({
+    key, color, text: label + ' ' + price(band[key]),
+  })) : null;
+  const bandTag = band ? (bar.time === data.closed_through ? '实时' : '收盘') : '需连续 20 根行情';
+  const study = activePane !== 'off';
+  let labels = [], note = '';
+  if (study) {
+    const macd = activePane === 'macd';
+    const time = Math.min(bar.time, data.closed_through - data.seconds);
+    const values = (macd ? macdReadings : readings).get(time);
+    if (!values) {
+      note = !macd ? '当前 K 线的连续数据不足' :
+        Array.isArray(data.macd) ? 'MACD 需要 34 根连续的已收盘 K 线' : '当前行情服务未提供 MACD 数据';
+    } else {
+      labels = (macd ? macdIndicators : indicators).flatMap(([name, color], i) => {
+        if (inChan && !layouts[activePane].indexes.includes(i)) return [];
+        return [{ text: name + ' ' + values[i].toFixed(macd ? 4 : 1),
+          color: color ?? macdColor(values[i]) }];
+      });
+      if (macd) labels.unshift({ text: '12 / 26 / 9', color: null });
+      labels.push({ text: stamp(time + data.seconds) + ' 收盘', color: null });
+    }
+  }
+  const sig = JSON.stringify([bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume,
+    bar.time === data.closed_through, inChan, showBands, bands, bandTag, labels, note, study]);
+  if (sig === readoutSig) return;
+  readoutSig = sig;
   byId('readout').replaceChildren(...pieces.map(t => element('span', t)));
-  if (activePane === 'off' && (inChan || !isStructure(mode))) {
-    byId('values').replaceChildren();
+  const valuesNode = byId('band-values');
+  valuesNode.hidden = !showBands;
+  if (bands) {
+    valuesNode.replaceChildren(...bands.map(({ key, color, text }) => {
+      const node = element('b', text, key);
+      node.style.color = color;
+      return node;
+    }), element('span', bandTag));
+  } else valuesNode.textContent = bandTag;
+  const studyNode = byId('values');
+  if (!study) {
+    studyNode.replaceChildren();
     return;
   }
-  const macd = activePane === 'macd';
-  const time = Math.min(bar.time, data.closed_through - data.seconds);
-  const values = (macd ? macdReadings : readings).get(time);
-  if (!values) {
-    byId('values').textContent = !macd ? '当前 K 线的连续数据不足' :
-      Array.isArray(data.macd) ? 'MACD 需要 34 根连续的已收盘 K 线' : '当前行情服务未提供 MACD 数据';
+  if (note) {
+    studyNode.textContent = note;
     return;
   }
-  const labels = (macd ? macdIndicators : indicators).flatMap(([name, color], i) => {
-    if (inChan && !layouts[activePane].indexes.includes(i)) return [];
-    const label = element('b', name + ' ' + values[i].toFixed(macd ? 4 : 1));
-    label.style.color = color ?? macdColor(values[i]);
-    return label;
-  });
-  if (macd) labels.unshift(element('span', '12 / 26 / 9'));
-  byId('values').replaceChildren(...labels, element('span', stamp(time + data.seconds) + ' 收盘'));
+  studyNode.replaceChildren(...labels.map(({ text, color }) => {
+    const node = element('b', text);
+    if (color) node.style.color = color;
+    return node;
+  }));
 }
 
 function renderStudy() {
@@ -448,6 +550,8 @@ function renderStudy() {
   }
   drawDivergence();
   readout();
+  positionStudyHud();
+  requestAnimationFrame(positionStudyHud);
 }
 
 function drawDivergence() {
@@ -538,48 +642,46 @@ function updateSummary(alerts) {
   if (inChan) {
     const geom = data.chan_price;
     byId('stats').hidden = byId('quality').hidden = true;
-    byId('closed').textContent = stamp(data.closed_through) + ' 收盘 · 缠论仅看图，本页提醒暂停';
-    byId('chan-count').textContent = geom ?
+    setText(byId('closed'), stamp(data.closed_through) + ' 收盘 · 提醒暂停');
+    setText(byId('chan-count'), geom ?
       geom.fractals.length + ' 个分型 · ' + geom.strokes.length + ' 笔 · ' + geom.zones.length + ' 个笔中枢' :
-      '请重启本地看板以加载缠论数据';
-    byId('chan-note').textContent = !geom ? '' :
-      (chanLayers.all ? '全部分型' : '精选 A 级买卖点') +
-      ' · 当前 ' + alerts.length + ' 条 · 按确认时间排序';
+      '请重启本地看板以加载缠论数据');
+    setText(byId('chan-note'), !geom ? '' : chanLayers.all ? '全部分型' : '精选 A 级买卖点');
     return;
   }
   const last = modeAlerts(data, signalMode()).at(-1);
   const hasOriginal = data.alerts.at(-1)?.closed_at === data.closed_through;
   const status = last?.closed_at === data.closed_through ? heading(last) :
     mode === 'deep' && hasOriginal ? '收回不足 1 倍 · 未提醒' : '无新预警';
-  byId('closed').textContent = stamp(data.closed_through) + ' 收盘 · ' + status;
+  setText(byId('closed'), stamp(data.closed_through) + ' 收盘 · ' + status);
   const replay = signalMode() === 'boll' && stage === 'risk';
   const justTurns = signalMode() === 'boll' && stage === 'all';
   const sample = justTurns ? alerts.filter(s => s.stage === 'band') : alerts;
   const { total, intact, directional } = summarize(sample, bars, data.closed_through);
   const rate = n => total ? (100 * n / total).toFixed(1) + '%　' + n + '/' + total : '—';
-  byId('sample').textContent = stamp(bars[0].time).slice(0, 5) + ' 起 · 满 6 根的' +
+  setText(byId('sample'), stamp(bars[0].time).slice(0, 5) + ' 起 · 满 6 根的' +
     (replay ? '预警' : justTurns ? '布林顶底' : '记录') + ' ' + total + ' 条' +
-    (total > 0 && total < 30 ? ' · 样本少' : '');
-  byId('shortLabel').textContent = mode === 'short' ? duration(3 * data.seconds) + '内未破前顶' : duration(3 * data.seconds) +
-    (side === 'top' ? '内无新高' : side === 'bottom' ? '内无新低' : '内无新高/低');
-  byId('longLabel').textContent = duration(6 * data.seconds) + (mode === 'short' ? '后下跌' : '后方向吻合');
+    (total > 0 && total < 30 ? ' · 样本少' : ''));
+  setText(byId('shortLabel'), mode === 'short' ? duration(3 * data.seconds) + '内未破前顶' : duration(3 * data.seconds) +
+    (side === 'top' ? '内无新高' : side === 'bottom' ? '内无新低' : '内无新高/低'));
+  setText(byId('longLabel'), duration(6 * data.seconds) + (mode === 'short' ? '后下跌' : '后方向吻合'));
   byId('quality').hidden = !isStructure(mode) && mode !== 'short';
   byId('quality').className = mode === 'short' ? 'short' : data.lower_missing ? 'watch' : '';
-  byId('quality').textContent = mode === 'short' ?
-    (data.research?.state === 'ok' ? '顶空 · 历史对照 · 仅看盘' : '顶空 · 仅看盘') :
+  setText(byId('quality'), mode === 'short' ?
+    (data.research?.state === 'ok' ? '顶空 · 历史对照' : '顶空') :
     data.lower_timeframe + (data.lower_missing ?
-    ' 有 ' + data.lower_missing + ' 组数据不完整，已跳过对应趋势确认' : ' 复核 · 仅看盘');
+    ' 有 ' + data.lower_missing + ' 组数据不完整，已跳过对应趋势确认' : ' 复核'));
   byId('shortLabel').parentElement.title = replay ? '同方向、同一根极值的预警，当根或次根收盘确认' :
     '顶后 3 根内没有更高价，或底后 3 根内没有更低价';
-  byId('intactRate').textContent = rate(intact);
-  byId('directionRate').textContent = rate(directional);
+  setText(byId('intactRate'), rate(intact));
+  setText(byId('directionRate'), rate(directional));
   if (replay) {
     const keys = new Set(data.boll.alerts.map(pivotKey));
     const confirmed = alerts.filter(s => review(s, bars, data.closed_through).change != null &&
       keys.has(pivotKey(s))).length;
-    byId('shortLabel').textContent = '当根或次根确认';
-    byId('intactRate').textContent = rate(confirmed);
-    byId('longLabel').textContent = '收盘起 ' + duration(6 * data.seconds) + '后方向';
+    setText(byId('shortLabel'), '当根或次根确认');
+    setText(byId('intactRate'), rate(confirmed));
+    setText(byId('longLabel'), '收盘起 ' + duration(6 * data.seconds) + '后方向');
   }
   byId('stats').hidden = false;
 }
@@ -601,45 +703,55 @@ function explainStructure(s) {
       '，后续回试守住。收盘' + (top ? '低于' : '高于') + '本根内 ' + data.lower_timeframe +
       ' 收盘均价 ' + price(s.lower_mean);
   }
-  byId('explanation').textContent = stamp(s.closed_at) + ' 收盘 ' + price(s.price) + ' · ' + reason + '。';
-  byId('momentum').textContent = momentumNote(s);
+  setText(byId('explanation'), stamp(s.closed_at) + ' 收盘 ' + price(s.price) + ' · ' + reason + '。');
+  setText(byId('momentum'), momentumNote(s));
   const ref = s.comparison;
   if (ref) {
-    byId('divergence').textContent = (ref.divergence ? (top ? '顶背离' : '底背离') : '未见 K 值背离') +
+    setText(byId('divergence'), (ref.divergence ? (top ? '顶背离' : '底背离') : '未见 K 值背离') +
       '　前次' + (top ? '高' : '低') + '点 ' + stamp(ref.time + data.seconds) + '　价格 ' +
       price(ref.price) + ' → ' + price(s.extreme) + '　K ' +
       ref.previous_k.toFixed(1) + ' → ' + ref.pivot_k.toFixed(1) +
-      (ref.divergence && readings.has(ref.time) ? '　紫色虚线连接两个极值' : '');
+      (ref.divergence && readings.has(ref.time) ? '　紫色虚线连接两个极值' : ''));
   }
   const zone = s.zone ? '　重叠区 ' + s.zone.map(price).join(' – ') + '　突破位 ' + price(s.level) :
     '　暂无三段重叠区';
-  byId('follow').textContent = origin + ' 收盘的 K 线 · ' + location + zone;
+  setText(byId('follow'), origin + ' 收盘的 K 线 · ' + location + zone);
 }
 
+let confirmSig = '';
 function showConfirmation(s, latest) {
   const strip = byId('chan-confirmation');
-  strip.hidden = !inChan || s?.stage !== 'fractal' || (!chanLayers.confirm && !s.point && !chanLayers.power);
-  if (strip.hidden) {
-    strip.replaceChildren();
+  const visible = inChan && s?.stage === 'fractal' && (chanLayers.confirm || s.point || chanLayers.power);
+  if (!visible) {
+    if (confirmSig) {
+      confirmSig = '';
+      strip.hidden = true;
+      strip.replaceChildren();
+    }
     return;
   }
   const top = s.side === 'top';
   const move = (100 * Math.abs(s.price / s.extreme - 1)).toFixed(2) + '%';
-  strip.replaceChildren(
-    element('strong', '✓ ' + chartLabel(s) + '确认 ' + stamp(s.closed_at) + ' 北京时间'),
-    element('span', '收盘 ' + price(s.price)),
-    element('span', '等待 ' + s.delay_bars + ' 根（' + duration(s.delay_bars * data.seconds) + '）'),
-    element('span', chaseText(latest, price) || (top ? '从高点回落 ' : '从低点反弹 ') + move,
-      latest?.chase_risk ? 'chase-risk' : ''),
-  );
+  const parts = [
+    { tag: 'strong', text: '✓ ' + chartLabel(s) + '确认 ' + stamp(s.closed_at) },
+    { tag: 'span', text: '收盘 ' + price(s.price) },
+    { tag: 'span', text: '等待 ' + s.delay_bars + ' 根（' + duration(s.delay_bars * data.seconds) + '）' },
+    { tag: 'span', text: chaseText(latest, price) || (top ? '从高点回落 ' : '从低点反弹 ') + move,
+      className: latest?.chase_risk ? 'chase-risk' : '' },
+  ];
   const leg = data.chan_price.strokes.find(l => l.end === s.pivot_time);
   if (s.point || (leg && chanLayers.power)) {
     const ratio = (s.point ?? leg).area_ratio;
-    strip.append(element('span', '力度比 ' + areaText(ratio)));
-    if (s.point) strip.append(element('b', '参考失效 ' + price(s.point.invalidation_price)));
+    parts.push({ tag: 'span', text: '力度比 ' + areaText(ratio) });
+    if (s.point) parts.push({ tag: 'b', text: '参考失效 ' + price(s.point.invalidation_price) });
   }
   const seen = chanSeen.get(keyOf(s));
-  if (seen) strip.append(element('span', '本页首次看到 ' + seenFormatter.format(seen)));
+  if (seen) parts.push({ tag: 'span', text: '本页首次看到 ' + seenFormatter.format(seen) });
+  const sig = JSON.stringify(parts);
+  if (sig === confirmSig) return;
+  confirmSig = sig;
+  strip.hidden = false;
+  strip.replaceChildren(...parts.map(({ tag, text, className }) => element(tag, text, className ?? '')));
 }
 
 function inspect(alert, locate = false) {
@@ -649,12 +761,12 @@ function inspect(alert, locate = false) {
   drawAlerts();
   const title = byId('selected');
   title.className = tone(alert);
-  title.textContent = alert ? chartLabel(alert) + ' ' + price(labelPrice(alert)) :
-    inChan ? '分型详情' : '预警详情';
-  for (const id of ['follow', 'momentum', 'divergence']) byId(id).textContent = '';
+  setText(title, alert ? chartLabel(alert) + ' ' + price(labelPrice(alert)) :
+    inChan ? '分型详情' : '预警详情');
+  for (const id of ['follow', 'momentum', 'divergence']) setText(byId(id), '');
   byId('review').hidden = true;
   if (!alert) {
-    byId('explanation').textContent = inChan ? '当前筛选范围内暂无已确认分型。' : '当前筛选范围内暂无已收盘预警。';
+    setText(byId('explanation'), inChan ? '当前筛选范围内暂无已确认分型。' : '当前筛选范围内暂无已收盘预警。');
     return;
   }
   for (const btn of byId('history').querySelectorAll('button')) {
@@ -663,53 +775,53 @@ function inspect(alert, locate = false) {
   const top = alert.side === 'top';
   if (alert.stage === 'fractal') {
     const leg = data.chan_price.strokes.find(s => s.end === alert.pivot_time);
-    byId('explanation').textContent = stamp(alert.pivot_time) + ' 开盘的 K 线出现' +
+    setText(byId('explanation'), stamp(alert.pivot_time) + ' 开盘的 K 线出现' +
       (top ? '高点 ' : '低点 ') + price(alert.extreme) + '，' + alert.delay_bars + ' 根后于 ' +
-      stamp(alert.closed_at) + ' 收盘确认，收盘价 ' + price(alert.price) + '。';
-    byId('follow').textContent = '合并包含关系后，中间一根的高低点均' +
+      stamp(alert.closed_at) + ' 收盘确认，收盘价 ' + price(alert.price) + '。');
+    setText(byId('follow'), '合并包含关系后，中间一根的高低点均' +
       (top ? '高于' : '低于') + '左右两根。' +
-      (leg ? (leg.locked_at == null ? '末笔仍可延伸。' : '该笔于 ' + stamp(leg.locked_at) + ' 固定。') : '');
+      (leg ? (leg.locked_at == null ? '末笔仍可延伸。' : '该笔于 ' + stamp(leg.locked_at) + ' 固定。') : ''));
     if (locate) locateMarker(alert);
     return;
   } else if (alert.stage === 'short') {
     const evidence = factorText(data.research, alert);
-    byId('climate').textContent = evidence.label;
-    byId('factor-time').textContent = stamp(alert.closed_at);
-    byId('factor-note').textContent = evidence.note;
-    byId('forecast').textContent = evidence.score;
-    byId('explanation').textContent = stamp(alert.closed_at) + ' 收盘 ' + price(alert.price) +
-      '，第 ' + alert.delay_bars + ' 根首次跌破预警低点 ' + price(alert.level) + '。';
-    byId('follow').textContent = '前顶 ' + price(alert.extreme) + ' · ' +
-      stamp(alert.setup_time + data.seconds) + ' 确认深度顶部 · 冲顶前三根高低点未同时连续抬升 · 仅供观察';
+    setText(byId('climate'), evidence.label);
+    setText(byId('factor-time'), stamp(alert.closed_at));
+    setText(byId('factor-note'), evidence.note);
+    setText(byId('forecast'), evidence.score);
+    setText(byId('explanation'), stamp(alert.closed_at) + ' 收盘 ' + price(alert.price) +
+      '，第 ' + alert.delay_bars + ' 根首次跌破预警低点 ' + price(alert.level) + '。');
+    setText(byId('follow'), '前顶 ' + price(alert.extreme) + ' · ' +
+      stamp(alert.setup_time + data.seconds) + ' 确认深度顶部 · 冲顶前三根高低点未同时连续抬升');
   } else if (alert.stage === 'band' || alert.stage === 'risk') {
     const notice = observed.get(pivotKey(alert));
-    if (notice) byId('momentum').textContent = '本次监控 ' + stamp(notice.at) +
-      ' 首次提醒，报价 ' + price(notice.price) + ' · 预警位 ' + price(alert.level);
+    if (notice) setText(byId('momentum'), '本次监控 ' + stamp(notice.at) +
+      ' 首次提醒，报价 ' + price(notice.price) + ' · 预警位 ' + price(alert.level));
     const point = (top ? '最高 ' : '最低 ') + price(alert.extreme);
     const outer = (top ? '上轨 ' : '下轨 ') + price(alert.outer);
     const info = stamp(alert.pivot_time) + ' 开盘的 K 线 · ' + point +
       ' · 前一根' + outer + ' · 振幅为此前均幅的 ' + (alert.spread / alert.unit).toFixed(2) + ' 倍';
     if (alert.stage === 'band') {
-      byId('explanation').textContent = stamp(alert.closed_at) + ' 收盘 ' + price(alert.price) +
+      setText(byId('explanation'), stamp(alert.closed_at) + ' 收盘 ' + price(alert.price) +
         ' · ' + pattern(alert) + ' · 从' + (top ? '高点回落 ' : '低点反弹 ') +
-        alert.recovery.toFixed(2) + ' 倍均幅，回到' + (top ? '上轨 ' : '下轨 ') + price(alert.band) + ' 内侧。';
+        alert.recovery.toFixed(2) + ' 倍均幅，回到' + (top ? '上轨 ' : '下轨 ') + price(alert.band) + ' 内侧。');
     } else {
       const { turn, text } = warningOutcome(alert, data);
       const outcome = turn ? stamp(turn.closed_at) + ' 收盘确认' + heading(turn) : text;
-      byId('explanation').textContent = stamp(alert.time) + ' 至 ' + stamp(alert.closed_at) +
-        ' 期间达到预警条件 · ' + outcome + '。' + (notice ? '' : '回放仅能定位到这根 K 线。');
+      setText(byId('explanation'), stamp(alert.time) + ' 至 ' + stamp(alert.closed_at) +
+        ' 期间达到预警条件 · ' + outcome + '。' + (notice ? '' : '回放仅能定位到这根 K 线。'));
     }
-    byId('follow').textContent = info;
+    setText(byId('follow'), info);
   } else if (alert.stage) explainStructure(alert);
   else explainOriginal(alert, top);
   const { intact, change } = review(alert, bars, data.closed_through);
   byId('review').hidden = intact == null;
-  byId('extreme').textContent = duration(data.seconds * 3) + '内' + (alert.stage === 'short'
+  setText(byId('extreme'), duration(data.seconds * 3) + '内' + (alert.stage === 'short'
     ? (intact ? '未突破前顶' : '已突破前顶') : top
-    ? (intact ? '未再创新高' : '已突破高点') : (intact ? '未再创新低' : '已跌破低点'));
-  byId('after').textContent = change == null ? '尚未收满 6 根 K 线' :
+    ? (intact ? '未再创新高' : '已突破高点') : (intact ? '未再创新低' : '已跌破低点')));
+  setText(byId('after'), change == null ? '尚未收满 6 根 K 线' :
     duration(data.seconds * 6) + '后' + (change > 0 ? '上涨 ' : change < 0 ? '下跌 ' : '持平 ') +
-    Math.abs(change).toFixed(2) + '%';
+    Math.abs(change).toFixed(2) + '%');
   if (locate) locateMarker(alert);
 }
 
@@ -728,9 +840,9 @@ function explainOriginal(alert, top) {
     : '上一根' + extreme + '，本根反向收破上一根' + (top ? '低点' : '高点');
   const depth = Math.abs(alert.price - alert.extreme);
   const distance = (100 * depth / alert.extreme).toFixed(2) + '%';
-  byId('explanation').textContent = stamp(alert.closed_at) + ' 收盘 ' + price(alert.price) + ' · ' + pattern(alert) + '　' + action +
+  setText(byId('explanation'), stamp(alert.closed_at) + ' 收盘 ' + price(alert.price) + ' · ' + pattern(alert) + '　' + action +
     '。确认时已从' + (top ? '高点回落 ' : '低点反弹 ') + price(depth) + '（' + distance + '），此前 12 根平均振幅 ' +
-    price(alert.unit) + (alert.deep ? '，符合深度收回。' : '，未达到深度收回条件。');
+    price(alert.unit) + (alert.deep ? '，符合深度收回。' : '，未达到深度收回条件。'));
   const f = followUp(alert, bars, data.closed_through);
   const boundary = (top ? '跌破 ' : '站上 ') + price(f.level);
   const result = {
@@ -739,72 +851,103 @@ function explainOriginal(alert, top) {
     invalid: (f.at ? stamp(f.at) : '') + ' 收盘先' + (top ? '站上 ' : '跌破 ') + price(alert.extreme) + '。',
     expired: '此后 3 根均未收盘' + boundary + '。',
   };
-  byId('follow').textContent = result[f.state];
+  setText(byId('follow'), result[f.state]);
 }
 
 function updateQuantSummary() {
   if (!reviewing()) return;
   const q = data?.quant_overlay;
   const window = chart.timeScale().getVisibleRange();
-  byId('quant-summary').textContent = timeframe !== '5m' ? '量化复盘基于 5m 多周期策略' :
-    q?.supported && window ? '模拟 · 可见平仓 ' + quantSummary(q,window.from,window.to+300) :
-    q?.message ?? '正在加载模拟复盘';
+  setText(byId('quant-summary'), timeframe !== '5m' ? '量化复盘基于 5m 多周期策略' :
+    q?.supported && window ? '模拟 · 可见平仓 ' + quantSummary(q, window.from, window.to + 300) :
+    q?.message ?? '正在加载模拟复盘');
 }
 
+let tradeSig = '';
 function tradeHistory() {
   selected = null;
   const q = data?.quant_overlay;
   const trades = q?.trades ?? [];
   const active = trades.find(t => t.id === tradeId) ?? trades.at(-1);
   tradeId = active?.id;
-  byId('closed').textContent = '单合约模拟 · 每笔 150 U / 初始 1,000 U · 含手续费和滑点，未计资金费';
-  byId('chan-count').textContent = active ? (active.side === 'long' ? '开多' : '开空') +
-    ' · ' + (active.pattern === 'turn' ? '反转' : '扫单') + '后突破 · ' + active.exit_reason : '暂无已平仓交易';
-  byId('chan-note').textContent = active ? '止损 ' + price(active.stop_price) + ' · 保本 ' +
-    price(active.breakeven_price) + ' · 2.2R 目标 ' + price(active.target_price) : '';
-  byId('history').replaceChildren(...trades.slice().reverse().map(t => {
-    const button = element('button','');
-    button.setAttribute('aria-current', String(t.id === tradeId));
-    button.append(element('strong', stamp(t.entry_time) + (t.side==='long'?' 多 ':' 空 ') + price(t.entry_price)),
-      element('div', stamp(t.exit_time) + ' ' + t.exit_reason + ' ' + price(t.exit_price) + ' · ' + t.pnl_pct.toFixed(2) + '%'));
-    button.onclick = () => { tradeId=t.id; range(t.entry_time); tradeHistory(); };
-    return button;
+  setText(byId('closed'), '单合约模拟 · 每笔 150 U / 初始 1,000 U · 含手续费和滑点，未计资金费');
+  setText(byId('chan-count'), active ? (active.side === 'long' ? '开多' : '开空') +
+    ' · ' + (active.pattern === 'turn' ? '反转' : '扫单') + '后突破 · ' + active.exit_reason : '暂无已平仓交易');
+  setText(byId('chan-note'), active ? '止损 ' + price(active.stop_price) + ' · 保本 ' +
+    price(active.breakeven_price) + ' · 2.2R 目标 ' + price(active.target_price) : '');
+  const rows = trades.slice().reverse().map(t => ({
+    id: t.id, entry: t.entry_time,
+    head: stamp(t.entry_time) + (t.side === 'long' ? ' 多 ' : ' 空 ') + price(t.entry_price),
+    detail: stamp(t.exit_time) + ' ' + t.exit_reason + ' ' + price(t.exit_price) + ' · ' + t.pnl_pct.toFixed(2) + '%',
   }));
+  const sig = JSON.stringify([tradeId, rows]);
+  if (sig !== tradeSig) {
+    tradeSig = sig;
+    byId('history').replaceChildren(...rows.map(row => {
+      const button = element('button', '');
+      button.setAttribute('aria-current', String(row.id === tradeId));
+      button.append(element('strong', row.head), element('div', row.detail));
+      button.onclick = () => { tradeId = row.id; range(row.entry); tradeHistory(); };
+      return button;
+    }));
+  }
   updateQuantSummary();
   drawAlerts();
 }
 
+let historySig = '';
 function historyList(reset = false) {
   if (reviewing()) return tradeHistory();
   const list = byId('history');
   const alerts = visibleAlerts().reverse();
   updateSummary(alerts);
-  const scroll = reset ? 0 : list.scrollTop;
-  const buttons = alerts.map(s => {
-    const button = element('button', '');
-    button.dataset.key = keyOf(s);
-    if (s.point) button.title = chaseText(s.point, price);
-    const line = element('div', '', 'row');
-    line.append(element('strong', icon(s) + ' ' + (s.point ? s.point.kind : heading(s) + (inChan ? '分型' : '')), tone(s)));
-    if (inChan) line.append(element('time', stamp(s.pivot_time) + ' 开盘'));
-    line.append(element('b', price(labelPrice(s))));
-    const description = element('div', '', 'row');
+  const selectedKey = keyOf(selected);
+  const rows = alerts.map(s => {
     const risk = s.stage === 'risk';
     const notice = risk && observed.get(pivotKey(s));
+    const row = {
+      key: keyOf(s), title: s.point ? chaseText(s.point, price) : '',
+      head: icon(s) + ' ' + (s.point ? s.point.kind : heading(s) + (inChan ? '分型' : '')),
+      tone: tone(s), price: price(labelPrice(s)),
+    };
     if (inChan) {
-      description.classList.add('confirmation');
-      description.append(element('time', '✓ ' + stamp(s.closed_at) + ' 确认'), element('b', price(s.price)));
+      row.open = stamp(s.pivot_time) + ' 开盘';
+      row.confirm = '✓ ' + stamp(s.closed_at) + ' 确认';
+      row.close = price(s.price);
     } else {
-      description.append(element('span', risk ? warningOutcome(s, data).text : pattern(s)),
-        element('time', notice ? stamp(notice.at) + ' 提醒' : risk ? stamp(s.time) + ' 这根' : stamp(s.closed_at)));
+      row.pattern = risk ? warningOutcome(s, data).text : pattern(s);
+      row.time = notice ? stamp(notice.at) + ' 提醒' : risk ? stamp(s.time) + ' 这根' : stamp(s.closed_at);
     }
-    button.append(line, description);
-    button.addEventListener('click', () => inspect(s, true));
-    return button;
+    return row;
   });
-  list.replaceChildren(...(buttons.length ? buttons : [element('p', inChan ? '暂无此类分型' : '暂无此类预警')]));
-  list.scrollTop = scroll;
-  inspect((!reset && alerts.find(s => keyOf(s) === keyOf(selected))) || alerts[0]);
+  const sig = JSON.stringify([inChan, rows]);
+  if (sig !== historySig) {
+    historySig = sig;
+    const scroll = reset ? 0 : list.scrollTop;
+    const buttons = rows.map((row, index) => {
+      const button = element('button', '');
+      button.dataset.key = row.key;
+      if (row.title) button.title = row.title;
+      const line = element('div', '', 'row');
+      line.append(element('strong', row.head, row.tone));
+      if (inChan) line.append(element('time', row.open));
+      line.append(element('b', row.price));
+      const description = element('div', '', 'row');
+      if (inChan) {
+        description.classList.add('confirmation');
+        description.append(element('time', row.confirm), element('b', row.close));
+      } else {
+        description.append(element('span', row.pattern), element('time', row.time));
+      }
+      button.append(line, description);
+      button.addEventListener('click', () => inspect(alerts[index], true));
+      return button;
+    });
+    list.replaceChildren(...(buttons.length ? buttons : [element('p', inChan ? '暂无此类分型' : '暂无此类预警')]));
+    list.scrollTop = scroll;
+  }
+  if (reset) list.scrollTop = 0;
+  inspect((!reset && alerts.find(s => keyOf(s) === selectedKey)) || alerts[0]);
 }
 
 function display(result) {
@@ -831,15 +974,15 @@ function display(result) {
   const researchChanged = !changed && JSON.stringify(result.research) !== JSON.stringify(data.research);
   data = result;
   const bot = data.paper_bot;
-  byId('source').textContent = bot ?
+  setText(byId('source'), bot ?
     '模拟盘 · ' + bot.strategy + (bot.state === 'running' ? ' · 运行中' : ' · ' + bot.state) :
-    '币安永续 · ' + timeframe + ' · 仅看盘';
+    '币安永续 · ' + timeframe);
   const last = bars.at(-1);
   const move = liveMove(last);
-  byId('last').textContent = price(last.close);
-  byId('change').textContent = move.text;
+  setText(byId('last'), price(last.close));
+  setText(byId('change'), move.text);
   byId('last').className = byId('change').className = move.tone;
-  byId('next').textContent = '下次收盘 ' + stamp(data.closed_through + data.seconds);
+  setText(byId('next'), '下次收盘 ' + stamp(data.closed_through + data.seconds));
   const vol = b => ({ time: b.time, value: b.volume, color: b.close >= b.open ? up + '88' : down + '88' });
   if (changed) {
     renderLab();
@@ -986,7 +1129,8 @@ async function refresh() {
     shortErrors.delete(timeframe);
     refreshShorts(result.as_of, request.signal);
     connection.dataset.state = 'live';
-    connection.textContent = stamp(result.as_of).slice(-5) + ' 更新 · 每 15 秒';
+    connection.textContent = stamp(result.as_of).slice(-5) + ' 更新';
+    connection.title = '每 15 秒检查当前合约';
   } catch (e) {
     if (request.signal.aborted) return;
     live = false;
@@ -1046,14 +1190,43 @@ switches('panes', item => {
   else pane = item.pane;
   renderStudy();
 });
-switches('chart-types', item => {
-  if (inChan === (item.chart === 'chan')) return;
+const moreToggle = byId('more-toggle');
+const morePanel = byId('more-panel');
+function setMore(open) {
+  morePanel.hidden = !open;
+  moreToggle.setAttribute('aria-expanded', String(open));
+}
+moreToggle.onclick = event => {
+  event.stopPropagation();
+  setMore(morePanel.hidden);
+};
+document.addEventListener('click', event => {
+  if (!morePanel.hidden && !event.target.closest('.more-wrap')) setMore(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !morePanel.hidden) {
+    event.preventDefault();
+    setMore(false);
+    moreToggle.focus();
+  }
+});
+for (const tab of byId('chart-types').querySelectorAll('button')) {
+  tab.onclick = () => {
+    const target = tab.dataset.chart === 'chan' ? (tab.dataset.view === 'quant' ? 'quant' : 'chan') : 'boll';
+    selectPanel(target);
+  };
+}
+function selectPanel(panel) {
+  if (currentPanel(inChan, chanView) === panel) return;
   const wasReview = reviewing();
-  inChan = item.chart === 'chan';
+  const state = panelState(panel);
+  inChan = state.inChan;
+  chanView = state.chanView;
   const url = new URL(location.href);
-  if (inChan) url.searchParams.set('view', 'chan');
+  if (state.view) url.searchParams.set('view', state.view);
   else url.searchParams.delete('view');
   window.history.replaceState(null, '', url);
+  setMore(false);
   shortGrid(data?.as_of ?? Math.floor(Date.now() / 1000));
   syncMode();
   renderBands();
@@ -1062,19 +1235,20 @@ switches('chart-types', item => {
   if (wasReview || reviewing()) changeMarket();
   else historyList(true);
   reportState(false, true);
-});
+}
 byId('stroke-mode').onchange = () => {
   shortSnapshots.clear();
   shortErrors.clear();
   changeMarket();
 };
-switches('chan-views', item => {
-  if (chanView === item.view) return;
-  chanView = item.view;
+function selectTimeframe(tf, locate = false) {
+  if (timeframe === tf) return;
+  timeframe = tf;
+  if (mode !== 'short') mode = timeframe === '4h' ? mode4h : 'important';
   syncMode();
-  changeMarket();
-});
-byId('quant-five').onclick = () => byId('intervals').querySelector('[data-tf="5m"]').click();
+  changeMarket(locate);
+}
+byId('quant-five').onclick = () => selectTimeframe('5m');
 for (const button of byId('quant-tools').querySelectorAll('button')) {
   button.onclick = () => {
     const key = button.dataset.quant;
@@ -1122,47 +1296,50 @@ switches('method', item => {
   historyList(true);
   reportState(false, true);
 });
-switches('stages', item => {
-  stage = item.stage;
+byId('stages').onchange = event => {
+  stage = event.currentTarget.value;
   historyList(true);
   if (stage !== 'all' && selected) range(selected.time);
-});
+};
 function syncMode() {
+  const panel = currentPanel(inChan, chanView);
   document.body.classList.toggle('chan-view', inChan);
+  document.body.classList.toggle('quant-view', reviewing());
   for (const b of byId('chart-types').querySelectorAll('button')) {
-    b.setAttribute('aria-pressed', String(inChan === (b.dataset.chart === 'chan')));
+    const target = b.dataset.chart === 'chan' ? (b.dataset.view === 'quant' ? 'quant' : 'chan') : 'boll';
+    const active = target === panel;
+    b.setAttribute('aria-pressed', String(active));
+    b.setAttribute('aria-selected', String(active));
   }
   for (const id of ['chan-tools', 'chan-key', 'chan-summary']) byId(id).hidden = !inChan;
-  byId('grid-title').textContent = inChan ? '五周期顶底结构' : '顶空汇总';
-  byId('shorts').setAttribute('aria-label', inChan ? '五周期顶底结构速览' : '当前合约的顶空信号汇总');
-  byId('short-grid').setAttribute('aria-label', inChan ? '各周期最近买卖点极值与确认时间，点击切图' : '各周期最近一次顶空');
+  byId('alert-tools').hidden = inChan;
+  byId('shorts').setAttribute('aria-label', inChan ? '五周期结构速览' : '五周期顶空速览');
+  byId('short-grid').setAttribute('aria-label', inChan ? '各周期最近买卖点，点击切换周期' : '各周期顶空信号，点击切换周期');
   byId('record-title').textContent = inChan ? '缠论分型' : '预警记录';
   byId('history').setAttribute('aria-label', inChan ? '点击分型定位极值 K 线' : '点击预警定位 K 线');
   byId('chart').setAttribute('aria-label', inChan ?
     '缠论 K 线图。顶底标在极值处，打开确认信号后蓝勾标在确认 K 线的收盘价。' : chartDescription);
-  document.body.classList.toggle('quant-view',reviewing());
-  byId('quant-tools').hidden = byId('quant-strip').hidden = !reviewing();
+  byId('quant-tools').hidden = !reviewing();
+  byId('quant-strip').hidden = !reviewing();
   byId('quant-five').hidden = timeframe === '5m';
   if (reviewing()) {
     byId('record-title').textContent = '模拟成交';
-    byId('history').setAttribute('aria-label','点击成交定位开仓');
-    byId('chart').setAttribute('aria-label','5 分钟模拟交易轨迹和风控拦截');
+    byId('history').setAttribute('aria-label', '点击成交定位开仓');
+    byId('chart').setAttribute('aria-label', '5 分钟模拟交易轨迹和风控拦截');
   }
   volumes.applyOptions({ visible: !inChan });
   candles.priceScale().applyOptions({ scaleMargins: { top: 0.16, bottom: inChan ? 0.2 : 0.28 } });
-  byId('stages').hidden = !isStructure(mode);
+  const bollMode = signalMode() === 'boll';
+  byId('stages').hidden = !isStructure(mode) || inChan;
   byId('method').hidden = mode !== 'important';
-  byId('risk-strip').hidden = signalMode() !== 'boll';
+  byId('risk-switch').hidden = byId('risk-levels').hidden = !bollMode;
   byId('filters').hidden = !inChan && mode === 'short';
   byId('filters').setAttribute('aria-label', inChan ? '筛选缠论分型' : '筛选预警');
   for (const b of byId('filters').querySelectorAll('button')) {
     b.setAttribute('aria-pressed', String(b.dataset.side === (inChan ? chanSide : side)));
   }
-  for (const b of byId('intervals').querySelectorAll('button')) {
-    b.setAttribute('aria-pressed', String(b.dataset.tf === timeframe));
-  }
   for (const [tf, { button }] of shortTiles) {
-    button.setAttribute('aria-pressed', String(mode === 'short' && timeframe === tf));
+    button.setAttribute('aria-pressed', String(tf === timeframe));
   }
   for (const b of byId('panes').querySelectorAll('button')) {
     b.setAttribute('aria-pressed', String(b.dataset.pane === currentPane()));
@@ -1175,19 +1352,14 @@ function syncMode() {
     b.textContent = views[timeframe][Number(b.dataset.range)][1];
   }
   if (!isStructure(mode)) stage = 'all';
-  for (const b of byId('stages').querySelectorAll('button')) {
-    b.hidden = !['all', 'trend'].includes(b.dataset.stage) &&
-      (['risk', 'band'].includes(b.dataset.stage) !== (signalMode() === 'boll'));
-    b.setAttribute('aria-pressed', String(b.dataset.stage === stage));
+  const stages = byId('stages');
+  for (const option of stages.options) {
+    option.hidden = !['all', 'trend'].includes(option.value) &&
+      (['risk', 'band'].includes(option.value) !== bollMode);
   }
+  if (stages.selectedOptions[0]?.hidden) stage = 'all';
+  stages.value = stage;
 }
-switches('intervals', item => {
-  if (timeframe === item.tf) return;
-  timeframe = item.tf;
-  if (mode !== 'short') mode = timeframe === '4h' ? mode4h : 'important';
-  syncMode();
-  changeMarket();
-});
 function selectMode(next) {
   if (mode === next) return;
   mode = next;
@@ -1243,10 +1415,13 @@ function changeMarket(locate = false) {
   data = selected = hover = tradeId = null;
   hits = [];
   tip.hidden = true;
+  readoutSig = riskSig = historySig = tradeSig = '';
+  for (const tile of shortTiles.values()) tile.sig = '';
   updateQuantSummary();
   byId('chart').classList.remove('has-levels');
   drawChan(null, chanLayers);
-  byId('chan-count').textContent = byId('chan-note').textContent = '';
+  setText(byId('chan-count'), '');
+  setText(byId('chan-note'), '');
   byId('band-values').replaceChildren();
   renderBands();
   renderRisk();
@@ -1265,7 +1440,7 @@ function changeMarket(locate = false) {
     'source', 'momentum', 'divergence']) {
     byId(id).replaceChildren();
   }
-  byId('selected').textContent = inChan ? '分型详情' : '预警详情';
+  setText(byId('selected'), inChan ? '分型详情' : '预警详情');
   byId('selected').className = '';
   byId('review').hidden = true;
   byId('stats').hidden = true;

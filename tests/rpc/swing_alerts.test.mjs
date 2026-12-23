@@ -7,6 +7,7 @@ import {
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, freshCloses, pivotKey, warningOutcome,
+  currentPanel, panelState, panelFromQuery, sidebarCollapsed,
 } from '../../freqtrade/rpc/api_server/ui/swing-alerts/signals.js';
 import { localLogin, paperLogin } from '../../freqtrade/rpc/api_server/ui/swing-alerts/session.js';
 
@@ -259,6 +260,43 @@ test('the panel keeps its alert defaults and exposes a separate price-only chart
   assert.match(html, /data-layer="zones" aria-pressed="true"/);
   assert.match(html, /data-layer="confirm" aria-pressed="true"/);
   assert.match(html, /id="chan-confirmation" role="status"/);
+});
+
+test('three panel tabs share one timeframe strip and keep the chan URL contract', () => {
+  const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
+    import.meta.url), 'utf8');
+  assert.match(html, /id="chart-types"[^>]*role="tablist"/);
+  const tabs = [...html.matchAll(/<button[^>]*role="tab"[^>]*>([^<]+)<\/button>/g)].map(m => m[1]);
+  assert.deepEqual(tabs, ['布林预警', '缠论看盘', '量化复盘']);
+  assert.match(html, /data-view="focus"/);
+  assert.match(html, /data-view="quant"/);
+  assert.equal((html.match(/data-tf="/g) ?? []).length, 5);
+  assert.doesNotMatch(html, /id="intervals"/);
+  const strip = html.match(/<div id="short-grid"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? '';
+  assert.deepEqual([...strip.matchAll(/data-tf="([^"]+)"/g)].map(m => m[1]), ['1d', '4h', '1h', '15m', '5m']);
+  assert.match(html, /id="quant-five"/);
+  for (const panel of ['boll', 'chan', 'quant']) {
+    const state = panelState(panel);
+    assert.equal(currentPanel(state.inChan, state.chanView), panel);
+    assert.equal(panelFromQuery(state.view ? '?view=' + state.view : ''), panel);
+  }
+  assert.deepEqual(panelState('boll'), { inChan: false, chanView: 'focus', view: '' });
+  assert.deepEqual(panelState('chan'), { inChan: true, chanView: 'focus', view: 'chan' });
+  assert.deepEqual(panelState('quant'), { inChan: true, chanView: 'quant', view: 'quant' });
+  assert.equal(panelFromQuery('?view=chan'), 'chan');
+  assert.equal(panelFromQuery('?view=bands'), 'boll');
+  assert.equal(panelFromQuery(''), 'boll');
+});
+
+test('sidebar toggle exposes its expanded state and persists a collapsed flag', () => {
+  const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
+    import.meta.url), 'utf8');
+  assert.match(html, /id="sidebar-toggle"[^>]*aria-expanded="true"[^>]*aria-controls="sidebar"/);
+  assert.match(html, /class="workspace"[^>]*id="workspace"/);
+  assert.equal(sidebarCollapsed('1'), true);
+  assert.equal(sidebarCollapsed('0'), false);
+  assert.equal(sidebarCollapsed(null), false);
+  assert.equal(sidebarCollapsed(undefined), false);
 });
 
 test('price-only markers ignore momentum, open bars and legacy grades, and never fire alerts', () => {

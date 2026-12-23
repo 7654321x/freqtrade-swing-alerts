@@ -427,6 +427,17 @@ export const views = {
   '5m': [[48, '4 小时'], [144, '12 小时'], [432, '36 小时']],
 };
 
+// Three primary panels share one layout; the URL keeps the existing ?view=chan contract.
+export const panelState = panel => panel === 'chan' ? { inChan: true, chanView: 'focus', view: 'chan' } :
+  panel === 'quant' ? { inChan: true, chanView: 'quant', view: 'quant' } :
+  { inChan: false, chanView: 'focus', view: '' };
+export const currentPanel = (inChan, chanView) => !inChan ? 'boll' : chanView === 'quant' ? 'quant' : 'chan';
+export function panelFromQuery(search) {
+  const view = new URLSearchParams(search).get('view');
+  return view === 'chan' ? 'chan' : view === 'quant' ? 'quant' : 'boll';
+}
+export const sidebarCollapsed = value => value === '1';
+
 // Chart geometry is retrospective. Only the right-hand close confirms a fractal.
 // Never feed stroke endpoints or overlap boxes into alerts or outcome statistics.
 export function chartView(data, mode, details) {
