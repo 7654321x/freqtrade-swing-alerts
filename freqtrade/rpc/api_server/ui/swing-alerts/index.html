@@ -109,8 +109,7 @@
             <button data-layer="zones" aria-pressed="true" title="连续三笔的共同价格区间，仅作结构参考">笔中枢</button>
             <button data-layer="levels" aria-pressed="true">关键价位线</button>
             <button data-layer="points" aria-pressed="true">买卖点</button>
-            <button data-layer="nested" aria-pressed="true">区间套</button>
-            <button data-layer="early" aria-pressed="true">早鸟预警</button>
+            <button data-layer="advance" aria-pressed="true">提前预警</button>
             <button data-layer="power" aria-pressed="false" title="同向 MACD 柱面积比，缩放过密时点击端点查看">笔力度</button>
             <button data-layer="confirm" aria-pressed="true" title="蓝勾标在分型确认那根 K 线的收盘价，点击查看确认时间">确认信号</button>
             <button data-layer="all" aria-pressed="false" title="关闭时保留笔端点和已开启的买卖点，未成笔时显示已确认分型">全部分型</button>
@@ -143,6 +142,7 @@
         </div>
         <div id="chart" role="img" aria-label="K 线和成交量。标注位于实际触发的 K 线，预警记录可逐条定位。"></div>
         <div id="chan-key" hidden>
+          <span id="advance-key"><i>盘中顶/底</i>未收盘，可能撤回 <i>套·顶空/底多</i>次级别已收盘确认</span>
           <span>顶底标在极值处</span><span id="confirm-key">蓝勾标在确认收盘价，点击查看时间</span>
           <span id="leg-key">虚线末笔可延伸</span><span id="zone-key">笔中枢</span>
         </div>

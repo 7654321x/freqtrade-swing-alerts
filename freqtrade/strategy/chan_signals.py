@@ -169,4 +169,25 @@ def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new", *, change
         zone = geometry["zones"][-1]
         close = bars.loc[bars.date + interval <= as_of, "close"].iloc[-1]
         position = "above" if close > zone["zg"] else "below" if close < zone["zd"] else "inside"
-    return {"chan_price": geometry, "chan_signals": signals, "chan_position": position}
+    # Snapshot only: even an extension with no new trade event has a fresh confirmation.
+    latest = None
+    if geometry["fractals"]:
+        f = geometry["fractals"][-1]
+        known = f["closed_at"]
+        side = "short" if f["side"] == "top" else "long"
+        value = atr.get(known)
+        latest = dict(
+            side=side,
+            pivot_time=f["pivot_time"],
+            confirmed_at=known,
+            extreme=f["extreme"],
+            confirm_price=f["price"],
+            atr=value if value and isfinite(value) else None,
+            **compute_chase_and_pullback(side, f["extreme"], f["price"], value),
+        )
+    return {
+        "chan_price": geometry,
+        "chan_signals": signals,
+        "chan_position": position,
+        "latest_pullback": latest,
+    }

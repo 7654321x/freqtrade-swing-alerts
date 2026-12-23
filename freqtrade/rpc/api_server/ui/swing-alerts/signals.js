@@ -443,7 +443,8 @@ export function chanMarkers(data, all, side, showPoints = false) {
     const visible =
     s.stage === 'fractal' && s.pivot_time < s.time &&
     s.time + data.seconds === s.closed_at && s.closed_at <= data.closed_through &&
-    (match || all || !endpoints.size || endpoints.has(s.pivot_time)) &&
+    (match || all || !endpoints.size || endpoints.has(s.pivot_time) ||
+      (showPoints && s.closed_at === data.latest_pullback?.confirmed_at)) &&
     (side === 'all' || s.side === side);
     return visible ? [match ? { ...s, point } : s] : [];
   });
@@ -504,29 +505,63 @@ export function chaseText(point, format) {
     format(point.pullback_382) + ' / 50%位 ' + format(point.pullback_500) : drift;
 }
 
-export function chanBadges(data, layers, format, stamp) {
-  if (!data) return [];
-  const items = [];
+export function activePullback(data, selected, current) {
+  const p = data?.latest_pullback;
+  if (!p || !selected || !Number.isFinite(current) || p.confirmed_at > data.closed_through ||
+      p.pivot_time !== selected.pivot_time || p.confirmed_at !== selected.closed_at ||
+      p.extreme !== selected.extreme || p.confirm_price !== selected.price ||
+      p.side !== (selected.side === 'top' ? 'short' : 'long')) return null;
+  const long = p.side === 'long';
+  const sign = long ? 1 : -1;
+  const stop = selected.point?.invalidation_price ?? p.extreme;
+  if (sign * (current - stop) <= 0 || sign * (current - p.extreme) <= 0) return null;
+  const buffer = p.atr || p.confirm_price * .015;
+  const targets = long ? ['last_top','zg','gg'] : ['last_bottom','zd','dd'];
+  const beyond = data.chan_price.key_levels.some(l => targets.includes(l.kind) &&
+    l.since <= p.confirmed_at && sign * (l.price - p.confirm_price) >= 0 &&
+    sign * (current - l.price) >= buffer);
+  return beyond || sign * (current - p.confirm_price) >= 3 * buffer ? null : p;
+}
+
+export function chanBadges(data, layers, format, stamp, live = true) {
+  const result = {early:null, nested:[]};
+  if (!data || !layers.advance) return result;
   const w = data.chan_early_warning;
-  if (layers.early && w && w.time === data.closed_through && data.as_of >= w.time &&
+  if (live && w && w.time === data.closed_through && data.as_of >= w.time &&
       data.as_of < w.time + data.seconds) {
     const top = w.side === 'top';
-    items.push({time:w.time, top, early:true, text:top ? '◇ 盘中顶预警' : '◇ 盘中底预警',
-      title:'未收盘 · ' + (w.reason === 'structure_break' ? '突破极值蜡烛范围' : '临近收盘形成分型')});
+    result.early = {time:w.time, sell:top, early:true, text:top ? '盘中顶' : '盘中底',
+      title:'未收盘，可能撤回 · ' + (w.reason === 'structure_break' ? '突破极值蜡烛范围' : '临近收盘形成分型')};
   }
-  if (layers.nested) for (const p of [...(data.chan_nested ?? [])].reverse()) {
-    if (p.confirmed_at > data.as_of) continue;
-    const top = p.kind === 'nested_top_short';
-    const time = Math.floor((p.confirmed_at - 1) / data.seconds) * data.seconds;
-    items.push({time, top, early:false, text:top ? '套·顶空' : '套·底多',
-      title:p.lower_timeframe + ' · ' + stamp(p.confirmed_at) + ' 确认 ' +
+  for (const p of [...(data.chan_nested ?? [])].reverse()) {
+    if (p.confirmed_at > data.as_of || !Number.isFinite(p.pivot_time)) continue;
+    const sell = p.kind === 'nested_top_short';
+    const time = Math.floor(p.pivot_time / data.seconds) * data.seconds;
+    result.nested.push({time, sell, text:sell ? '套·顶空' : '套·底多',
+      title:'次级别已收盘确认 · ' + p.lower_timeframe + ' · ' + stamp(p.confirmed_at) + ' 确认价 ' +
         format(p.confirm_price) + ' · 父周期失效位 ' + format(p.invalidation_price)});
   }
-  return items;
+  return result;
+}
+
+export function placeBadge(badge, px, py, size, occupied) {
+  const pad = badge.early ? 23 : 27;
+  if (px == null || py == null || px < 0 || px > size.width || py < 0 || py > size.height ||
+      size.width < 2 * pad + 8 || size.height < 24) return null;
+  const left = Math.max(pad + 4, Math.min(size.width - pad - 4, px));
+  const dir = badge.sell ? -1 : 1;
+  for (const offset of [20, 42, 64, -20]) {
+    const top = py + dir * offset;
+    if (top < 12 || top > size.height - 12 ||
+        occupied.some(b => Math.abs(b.left-left) < pad+b.pad && Math.abs(b.top-top) < 22)) continue;
+    occupied.push({left, top, pad});
+    return {...badge, left, top};
+  }
+  return null;
 }
 
 export function chanOverlay(chart, series, format = String, renderLevels = () => {}, renderBadges = () => {}) {
-  let badges = [];
+  let badges, bars;
   let levels = [];
   const color = level => ({ zg:'#ad4358', zd:'#087869', stop:'#ac580c', pullback:'#8495b6' })[level.kind] ?? '#586d86';
   let graphic;
@@ -551,18 +586,26 @@ export function chanOverlay(chart, series, format = String, renderLevels = () =>
             ctx.strokeRect(left, top, right - left, bottom - top);
           }
         }
-        const placed = [];
-        for (const badge of badges) {
-          const px = x(badge.time), py = y(badge.anchor);
-          if (px == null || py == null || px < 0 || px > size.width || py < 0 || py > size.height) continue;
-          const pad = badge.early ? 44 : 25;
-          const left = Math.max(pad, Math.min(size.width-pad,px));
-          const top = Math.max(11,Math.min(size.height-11,py + (badge.top ? -1 : 1) * (badge.early ? 24 : 51)));
-          if (!placed.some(b => Math.abs(b.left-left) < pad+b.pad && Math.abs(b.top-top) < 21)) {
-            placed.push({...badge, left, top, pad});
+        const occupied = [];
+        const place = badge => {
+          const bar = bars.get(badge.time);
+          if (!bar) return null;
+          const px = x(badge.time), py = y(badge.sell ? bar.high : bar.low);
+          const box = placeBadge(badge, px, py, size, occupied);
+          if (box && !badge.early) {
+            ctx.strokeStyle = badge.sell ? '#b23953' : '#08766d';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(box.left, box.top);
+            ctx.lineTo(px, py);
+            ctx.stroke();
           }
-        }
-        renderBadges(placed);
+          return box;
+        };
+        renderBadges({
+          early: badges.early && place(badges.early),
+          nested: badges.nested.map(place).filter(Boolean),
+        }, occupied);
         const rows = [];
         const groups = new Map();
         // Filter by visible time before combining, so a future alias cannot leak.
@@ -623,9 +666,10 @@ export function chanOverlay(chart, series, format = String, renderLevels = () =>
     attached: ({ requestUpdate }) => { redraw = requestUpdate; },
     paneViews: () => [view],
   });
-  return (geometry, layers, selectedPoint, latest, markers = []) => {
+  return (geometry, layers, selectedPoint, latest, markers = {early:null,nested:[]}, byTime = new Map()) => {
     badges = markers;
-    if (!geometry) renderBadges([]);
+    bars = byTime;
+    if (!geometry) renderBadges({early:null,nested:[]}, []);
     levels = layers.levels ? [...(geometry?.key_levels ?? [])] : [];
     if (geometry && layers.levels && selectedPoint) {
       levels.push({ kind:'stop', label:'失效', price:selectedPoint.invalidation_price,
@@ -642,7 +686,7 @@ export function chanOverlay(chart, series, format = String, renderLevels = () =>
 }
 
 // Lightweight Charts redraws the primitive with the price series during pans and resizes.
-export function alertOverlay(chart, series, formatPrice, formatTime) {
+export function alertOverlay(chart, series, formatPrice, formatTime, badgeBounds = () => []) {
   let items = [];
   let confirmations = [];
   let points = [];
@@ -658,6 +702,7 @@ export function alertOverlay(chart, series, formatPrice, formatTime) {
         if (!visible) return;
         const space = size.width / Math.max(1, visible.to - visible.from);
         const labels = [];
+        const badges = badgeBounds();
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.font = '500 11px "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
@@ -742,11 +787,11 @@ export function alertOverlay(chart, series, formatPrice, formatTime) {
           // offset as a fallback near the top of the pane. Keep the actual marker fixed.
           for (const text of options) {
             const w = Math.ceil(ctx.measureText(text).width) + 10;
-            if (w + 2 > size.width) continue;
+            if (w + 8 > size.width) continue;
             const shifts = confirmation ? [w / 2 + 22, -w / 2 - 22, 0] : [0, -w / 2, w / 2];
             if (signal.labelSide) shifts.unshift(signal.labelSide * (w / 2 + 7));
             for (const shift of shifts) {
-              const left = Math.max(1, Math.min(x + shift - w / 2, size.width - w - 1));
+              const left = Math.max(4, Math.min(x + shift - w / 2, size.width - w - 4));
               const right = left + w;
               const first = Math.max(0, i - Math.ceil((x - left) / space));
               const last = Math.min(points.length - 1, i + Math.ceil((right - x) / space));
@@ -759,6 +804,8 @@ export function alertOverlay(chart, series, formatPrice, formatTime) {
                 const cy = edge + dir * (23 + row * 21);
                 const floor = signal.stage === 'fractal' ? size.height : size.height * 0.86;
                 if (cy < 10 || cy + 9 > floor) break;
+                if (badges.some(b => b.left - b.pad < right && b.left + b.pad > left &&
+                    Math.abs(b.top - cy) < 21)) continue;
                 if (labels.some(b => b.left < right + 3 && b.right > left - 3 &&
                     Math.abs(b.cy - cy) < 20)) continue;
                 box = { left, right, cy, w, text, focus, ink, signal };

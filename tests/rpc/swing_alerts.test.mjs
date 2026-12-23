@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  areaText, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
@@ -318,7 +318,8 @@ test('Chan checks use the actual right-hand candle and price, with the close tim
     primitive = p;
     p.attached({requestUpdate(){}});
   }};
-  const draw = alertOverlay({timeScale: () => axis}, series, String, t => 'close-' + t);
+  const bounds = [], boxes = [];
+  const draw = alertOverlay({timeScale: () => axis}, series, String, t => 'close-' + t, () => bounds);
   const bars = Array.from({length:10}, (_, time) => ({time, high:120, low:80}));
   const first = {stage:'fractal', side:'top', extreme:120, pivot_time:0,
     time:3, closed_at:4, price:103, delay_bars:3};
@@ -328,7 +329,7 @@ test('Chan checks use the actual right-hand candle and price, with the close tim
     const checks = [], labels = [];
     const context = {
       beginPath(){}, moveTo(){}, lineTo(){}, stroke(){}, fill(){}, closePath(){}, setLineDash(){},
-      arc: (x,y) => checks.push([x,y]), roundRect(){}, measureText: text => ({width:text.length*8}),
+      arc: (x,y) => checks.push([x,y]), roundRect(x,y){ boxes.push([x,y+9]); }, measureText: text => ({width:text.length*8}),
       fillText: text => labels.push(text),
     };
     draw(bars, signals, keyOf(active), show);
@@ -345,6 +346,9 @@ test('Chan checks use the actual right-hand candle and price, with the close tim
   assert.deepEqual(paint([second], second, true).labels, ['底  80','底确认 close-8']);
   assert.deepEqual(paint([{...second,stage:'local'}], null, true).checks, []);
   assert.deepEqual(paint([], null, true), {checks:[],labels:[]});
+  bounds.push({left:31,top:60,pad:27});
+  assert.deepEqual(paint([{...first,pivot_time:1,point:{kind:'3S'}}],null,false).labels,['3S']);
+  assert.deepEqual(boxes.at(-1),[4,36]);
 });
 
 test('Chan drawing separates locked strokes, an extending tail and optional overlap shading', () => {
@@ -839,6 +843,8 @@ test('Chan chart keeps confirmation controls without a duplicate zone summary', 
   assert.doesNotMatch(html, /id="chan-(location|state|levels)"/);
   assert.match(html, /id="chan-confirmation"/);
   assert.match(html, /data-layer="levels"/);
+  assert.match(html, /data-layer="advance" aria-pressed="true">提前预警/);
+  assert.doesNotMatch(html, /data-layer="(early|nested)"/);
 });
 
 test('Chinese zone labels leave trading signals and other price levels unchanged', () => {
@@ -852,16 +858,54 @@ test('intrabar preview expires independently of child fractals and parent histor
   const data = {seconds:3600, closed_through:3600, as_of:5400,
     chan_early_warning:{side:'top',time:3600,reason:'structure_break'},
     chan_nested:[{kind:'nested_bottom_long',lower_timeframe:'15m',confirmed_at:5400,
-      confirm_price:101,invalidation_price:98},{confirmed_at:6300}]};
+      pivot_time:2700,confirm_price:101,invalidation_price:98},{confirmed_at:6300,pivot_time:4500}]};
   const original = structuredClone(data);
-  const read = (early,nested,as_of=5400)=>chanBadges({...data,as_of},{early,nested},String,String);
-  const [live, child] = read(true,true);
-  assert.equal(live.text,'◇ 盘中顶预警');
+  const read = (advance,live=true,as_of=5400)=>chanBadges({...data,as_of},{advance},String,String,live);
+  const {early, nested:[child]} = read(true);
+  assert.equal(early.text,'盘中顶');
+  assert.match(early.title,/未收盘，可能撤回/);
   assert.equal(child.text,'套·底多');
-  assert.equal(child.time,3600);
-  assert.match(child.title,/15m.*101.*98/);
-  assert.deepEqual(read(false,true),[child]);
-  assert.deepEqual(read(true,false,7200),[]);
-  assert.deepEqual(read(false,false),[]);
+  assert.equal(child.time,0);
+  assert.match(child.title,/次级别已收盘确认.*15m.*101.*98/);
+  assert.deepEqual(read(true,false),{early:null,nested:[child]});
+  assert.equal(read(true,true,7200).early,null);
+  assert.deepEqual(read(false),{early:null,nested:[]});
   assert.deepEqual(data,original);
+});
+
+test('pullback requires the selected confirmation and a current price within range', () => {
+  const p = {side:'long',pivot_time:10,confirmed_at:30,extreme:100,confirm_price:105,atr:2};
+  const data = {latest_pullback:p,closed_through:30,chan_price:{key_levels:[{kind:'zg',price:107,since:20}]}};
+  const s = {side:'bottom',pivot_time:10,closed_at:30,extreme:100,price:105};
+  assert.equal(activePullback(data,s,106),p);
+  for (const patch of [{side:'top'},{pivot_time:9},{closed_at:29},{price:104},{extreme:99}])
+    assert.equal(activePullback(data,{...s,...patch},106),null);
+  for (const price of [99,100,109,150]) assert.equal(activePullback(data,s,price),null);
+  assert.equal(activePullback(data,{...s,point:{invalidation_price:102}},101),null);
+  data.latest_pullback = {...p,side:'short',extreme:110};
+  const top = {...s,side:'top',extreme:110};
+  assert.equal(activePullback(data,top,104),data.latest_pullback);
+  for (const price of [110,99]) assert.equal(activePullback(data,top,price),null);
+});
+
+test('badge margins, collision spacing and confirmed leader to parent wick', () => {
+  const size = {width:200,height:160}, used = [], badge = {sell:true,time:1};
+  const left = placeBadge(badge,1,90,size,used);
+  assert.equal(left.top,70);
+  assert.ok(left.left >= 31);
+  assert.equal(placeBadge(badge,2,90,size,used).top,48);
+  assert.ok(placeBadge(badge,199,90,size,used).left <= 169);
+  let primitive, rendered;
+  const lines = [];
+  const update = chanOverlay({timeScale:()=>({timeToCoordinate:t=>t})}, {
+    attachPrimitive(p) { primitive=p; p.attached({requestUpdate(){}}); }, priceToCoordinate:x=>x,
+  }, String,()=>{}, result=>{rendered=result;});
+  update({}, {}, null, null, {early:{time:150,early:true,sell:false},nested:[badge]},
+    new Map([[1,{high:90}],[150,{low:100}]]));
+  const context = {save(){},restore(){},beginPath(){},moveTo(){},lineTo(...args){lines.push(args);},stroke(){}};
+  primitive.paneViews()[0].renderer().draw({useMediaCoordinateSpace:fn=>fn({context,mediaSize:size})});
+  assert.deepEqual(lines,[[1,90]]);
+  assert.equal(context.lineWidth,1);
+  assert.equal(rendered.early.top,120);
+  assert.equal(rendered.nested[0].top,70);
 });

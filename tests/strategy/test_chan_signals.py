@@ -52,6 +52,24 @@ class ChanSignalTests(TestCase):
             self.assertTrue(compute_chase_and_pullback(side, 100, 100 + sign, 1)["chase_risk"])
             self.assertFalse(compute_chase_and_pullback(side, 100, 100 + sign, 1.01)["chase_risk"])
 
+    def test_latest_pullback_tracks_extension_without_rewriting_first_signal(self):
+        bars, step, macd = sample()
+        bars.loc[35:36, ["open", "high", "low", "close"]] = [[83] * 4, [85] * 4]
+        first = chan_analysis(bars, step, bars.date.iloc[35], macd)
+        after = chan_analysis(bars, step, bars.date.iloc[37], macd)
+        self.assertEqual(first["chan_signals"], after["chan_signals"])
+        self.assertEqual(first["chan_signals"][-1]["pivot_time"], macd[33][0])
+        for result, index in [(first, 33), (after, 35)]:
+            p = result["latest_pullback"]
+            self.assertEqual(p["pivot_time"], macd[index][0])
+            self.assertEqual(p["confirmed_at"], macd[index + 2][0])
+            self.assertEqual(p["extreme"], bars.low.iloc[index])
+            self.assertEqual(p["confirm_price"], bars.close.iloc[index + 1])
+            self.assertAlmostEqual(p["pullback_500"], (p["extreme"] + p["confirm_price"]) / 2)
+        example = compute_chase_and_pullback("long", 1445.10, 1481.82, None)
+        self.assertEqual(example["pullback_500"], 1463.46)
+        self.assertAlmostEqual(example["pullback_382"], 1481.82 - 36.72 * 0.382)
+
     def test_all_six_events_and_entry_reference(self):
         for sign, kinds in [(1, ["1B", "3S", "2B"]), (-1, ["1S", "3B", "2S"])]:
             bars, step, macd = sample(sign)

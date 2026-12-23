@@ -156,6 +156,11 @@ main { width: min(100%, 1880px); margin: auto; padding: 20px clamp(12px, 2.4vw, 
   border:1px solid currentColor; border-radius:5px; padding:1px 4px; background:#fff; white-space:nowrap;
   pointer-events:auto; cursor:help; color:#08766d; }
 .chan-badges .sell { color:#b23953; }
+.chan-badges span { line-height:16px; }
+.chan-badges span:not(.early), #advance-key i + i { background:#08766d; color:white; border-color:transparent; }
+.chan-badges .sell:not(.early) { background:#b23953; }
+#advance-key i { font-size:11px; line-height:16px; font-style:normal; border:1px dashed currentColor; border-radius:5px; padding:1px 4px; }
+#advance-key { flex-wrap:wrap; }
 .chan-badges .early { color:#007b83; border-style:dashed; }
 .chan-badges .early.sell, .chase-risk { color:#b14a00; font-weight:700; }
 .level-rail { display: none; }

@@ -1,6 +1,6 @@
 import { CandlestickSeries, HistogramSeries, LineSeries, LineStyle, createChart } from './chart.mjs';
 import {
-  areaText, chanSummary, chanBadges, chaseText,
+  areaText, chanSummary, activePullback, chanBadges, chaseText,
   alertOverlay, chanMarkers, chanOverlay, chartLabel, followUp, freshCloses, heading, modeAlerts,
   labelPrice, liveMove, macdColor, markersAt, markerTime, newChanFractals, pattern, pendingAlert,
   divergencePoints, duration, filterSignals, icon, isStructure, keyOf, momentumNote, pollDelay, review,
@@ -54,7 +54,8 @@ const volumes = chart.addSeries(HistogramSeries, {
   lastValueVisible: false,
 });
 volumes.priceScale().applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
-const draw = alertOverlay(chart, candles, price, stamp);
+let badgeBounds = [];
+const draw = alertOverlay(chart, candles, price, stamp, () => badgeBounds);
 const levelRail = element('div', '', 'level-rail');
 byId('chart').append(levelRail);
 let lastLevels = '';
@@ -72,20 +73,23 @@ const drawChan = chanOverlay(chart, candles, price, rows => {
     tag.style.color = row.color;
     return tag;
   }));
-}, badges => {
+}, (badges, bounds) => {
+  badgeBounds = bounds;
   const signature = JSON.stringify(badges);
   if (signature === lastBadges) return;
   lastBadges = signature;
-  badgeLayer.replaceChildren(...badges.map(b => {
+  const makeBadge = b => {
     const tag = element('span', b.text, (b.early ? 'early ' : '') + (b.sell ? 'sell' : 'buy'));
     tag.title = b.title;
     tag.style.left = b.left + 'px';
     tag.style.top = b.top + 'px';
     return tag;
-  }));
+  };
+  badgeLayer.replaceChildren(...badges.nested.map(makeBadge));
+  if (badges.early) badgeLayer.append(makeBadge(badges.early));
 });
 let inChan = new URLSearchParams(location.search).get('view') === 'chan';
-const chanLayers = { nested:true, early:true, strokes: true, zones: true, confirm: true, all: false, levels: true, points: true, power: false };
+const chanLayers = { advance:true, strokes: true, zones: true, confirm: true, all: false, levels: true, points: true, power: false };
 const chanSeen = new Map();
 let chanPane = 'off';
 let chanSide = 'all';
@@ -464,13 +468,11 @@ function selectedWarning() {
 function drawAlerts() {
   const alerts = visibleAlerts();
   byId('chart').classList.toggle('has-levels', inChan && chanLayers.levels && Boolean(data?.chan_price?.key_levels?.length || selected?.point));
-  const latest = inChan ? data?.chan_signals?.at(-1) : null;
-  const byTime = new Map(bars.map(b => [b.time,b]));
-  const badges = chanBadges(inChan ? data : null, {...chanLayers, early:live && chanLayers.early}, price, stamp).flatMap(b => {
-    const bar = byTime.get(b.time);
-    return bar ? [{...b, sell:b.top, anchor:b.top ? bar.high : bar.low}] : [];
-  });
-  drawChan(inChan ? data?.chan_price : null, chanLayers, selected?.point, latest, badges);
+  const latest = inChan && live ? activePullback(data, selected, bars.at(-1)?.close) : null;
+  const badges = chanBadges(inChan ? data : null, chanLayers, price, stamp, live);
+  drawChan(inChan ? data?.chan_price : null, chanLayers, selected?.point, latest, badges,
+    new Map(bars.map(b => [b.time,b])));
+  showConfirmation(selected, latest);
   if (inChan) {
     byId('preview').hidden = true;
     draw(bars, alerts, keyOf(selected), chanLayers.confirm);
@@ -600,7 +602,7 @@ function explainStructure(s) {
   byId('follow').textContent = origin + ' 收盘的 K 线 · ' + location + zone;
 }
 
-function showConfirmation(s) {
+function showConfirmation(s, latest) {
   const strip = byId('chan-confirmation');
   strip.hidden = !inChan || s?.stage !== 'fractal' || (!chanLayers.confirm && !s.point && !chanLayers.power);
   if (strip.hidden) {
@@ -613,8 +615,8 @@ function showConfirmation(s) {
     element('strong', '✓ ' + chartLabel(s) + '确认 ' + stamp(s.closed_at) + ' 北京时间'),
     element('span', '收盘 ' + price(s.price)),
     element('span', '等待 ' + s.delay_bars + ' 根（' + duration(s.delay_bars * data.seconds) + '）'),
-    element('span', chaseText(s.point, price) || (top ? '从高点回落 ' : '从低点反弹 ') + move,
-      s.point?.chase_risk ? 'chase-risk' : ''),
+    element('span', chaseText(latest, price) || (top ? '从高点回落 ' : '从低点反弹 ') + move,
+      latest?.chase_risk ? 'chase-risk' : ''),
   );
   const leg = data.chan_price.strokes.find(l => l.end === s.pivot_time);
   if (s.point || (leg && chanLayers.power)) {
@@ -628,7 +630,6 @@ function showConfirmation(s) {
 
 function inspect(alert, locate = false) {
   selected = alert;
-  showConfirmation(alert);
   byId('evidence').hidden = alert?.stage !== 'short';
   drawDivergence();
   drawAlerts();
@@ -1022,12 +1023,12 @@ for (const button of byId('chan-tools').querySelectorAll('button')) {
     const layer = button.dataset.layer;
     chanLayers[layer] = !chanLayers[layer];
     button.setAttribute('aria-pressed', String(chanLayers[layer]));
+    byId('advance-key').hidden = !chanLayers.advance;
     byId('leg-key').hidden = !chanLayers.strokes;
     byId('zone-key').hidden = !chanLayers.zones;
     byId('confirm-key').hidden = !chanLayers.confirm;
     if (layer === 'all' || layer === 'points') historyList();
     else {
-      showConfirmation(selected);
       drawAlerts();
     }
   };

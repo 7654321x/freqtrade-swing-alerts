@@ -65,13 +65,26 @@ def nested_early_signals(parent_snapshot, lower_bars, lower_interval, as_of):
         return []
     mids = {int(b.date.timestamp()): (b.high + b.low) / 2 for b in closed.itertuples()}
     events = []
+    seen = set()
+    last = {}
     for f in price_structure(closed, interval=lower_interval, as_of=as_of)["fractals"]:
         pivot = f["pivot_time"]
         top = f["side"] == "top"
         if (f["price"] - mids[pivot]) * (1 if top else -1) >= 0:
             continue
-        for side, kind, low, high, stop in parent_snapshot["bands"].get(pivot // width * width, ()):
+        parent = pivot // width * width
+        for side, kind, low, high, stop in parent_snapshot["bands"].get(parent, ()):
             if f["side"] == side and low <= f["extreme"] <= high:
+                # The first matching band owns the pivot, even during cooldown.
+                if (parent, side) in seen:
+                    break
+                previous = last.get((side, kind))
+                if previous and f["closed_at"] - previous["closed_at"] < width:
+                    stronger = (f["extreme"] - previous["extreme"]) * (1 if top else -1) > 0
+                    if not stronger:
+                        break
+                seen.add((parent, side))
+                last[side, kind] = f
                 events.append(
                     dict(
                         kind="nested_top_short" if top else "nested_bottom_long",

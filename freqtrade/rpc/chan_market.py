@@ -86,6 +86,7 @@ def chan_snapshot(bars, timeframe, now, *, stroke_mode="new", chart=None, lower=
     if visible.empty or visible.date.iloc[-1] + interval != now.floor(interval):
         result["chan_price"]["key_levels"] = []
         result["chan_position"] = "none"
+        result["latest_pullback"] = None
         return result
     live = bars.loc[bars.date == now.floor(interval)]
     if len(live) == 1:

@@ -8,6 +8,32 @@ from tests.strategy.test_chan_signals import sample
 
 
 class NestingTests(TestCase):
+    def test_five_pivots_cooldown_and_stronger_extreme_in_both_directions(self):
+        start = pd.Timestamp("2026-01-01", tz="UTC")
+        step = pd.Timedelta("15min")
+        for side, sign in [("top", 1), ("bottom", -1)]:
+            prices = [100 + sign * n for n in [0, 1, 2, 8, 2, 7, 2, 7, 2, 9, 2, 10, 2]]
+            bars = pd.DataFrame(
+                dict(
+                    date=pd.date_range(start, periods=len(prices), freq=step),
+                    open=prices,
+                    close=prices,
+                )
+            )
+            bars["high"], bars["low"] = bars.close + 0.1, bars.close - 0.1
+            bands = [(side, kind, 89, 111, 111) for kind in ("primary", "overlap")]
+            base = int(start.timestamp())
+            parent = dict(timeframe="1h", bands={base + i * 3600: bands for i in range(4)})
+            events = nested_early_signals(parent, bars, step, start + len(bars) * step)
+            # 5 is too soon, 7 exactly one hour, 9 stronger, 11 same parent as 9.
+            self.assertEqual([e["pivot_time"] for e in events], [base + i * 900 for i in (3, 7, 9)])
+            for i in range(3, len(bars)):
+                cutoff = start + i * step
+                self.assertEqual(
+                    nested_early_signals(parent, bars, step, cutoff),
+                    [e for e in events if e["confirmed_at"] <= cutoff.timestamp()],
+                )
+
     def test_confirmed_child_uses_only_bands_known_at_pivot(self):
         start = pd.Timestamp("2026-01-01", tz="UTC")
         step = pd.Timedelta("15min")
