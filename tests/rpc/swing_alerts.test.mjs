@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import {
   chartView, drawQuantOverlay, quantSummary, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
@@ -254,7 +255,7 @@ test('the panel keeps its alert defaults and exposes a separate price-only chart
   assert.doesNotMatch(html, /data-mode="(?:chan|momentum)"|originalLabels|data-stage="watch"/);
   assert.match(html, /data-mode="deep" aria-pressed="false"/);
   assert.match(html, /data-mode="classic" aria-pressed="false"/);
-  assert.match(html, /data-chart="chan" aria-pressed="false"/);
+  assert.match(html, /data-chart="chan" aria-selected="false"/);
   assert.match(html, /data-layer="all" aria-pressed="false"/);
   assert.match(html, /data-layer="strokes" aria-pressed="true"/);
   assert.match(html, /data-layer="zones" aria-pressed="true"/);
@@ -997,4 +998,80 @@ test('review draws only selected levels, handles exits inside a candle and count
   assert.deepEqual(draw({}),[]);
   assert.equal(quantSummary(q,300,900),'共 1 笔 · 胜率 100.0% · 累计净收益 +0.60% · 风控拦截 1 次');
   assert.match(quantSummary(q,1500,1800),/共 0 笔 · 胜率 —/);
+});
+
+
+const swingSource = name => readFileSync(new URL(
+  `../../freqtrade/rpc/api_server/ui/swing-alerts/${name}`, import.meta.url), 'utf8');
+
+test('study HUD follows the actual indicator pane and stays hidden before layout or when off', () => {
+  const source = swingSource('app.js');
+  const hud = { hidden: true, style: {} };
+  const state = {
+    byId: () => hud,
+    activePane: 'kdj',
+    chartStage: { getBoundingClientRect: () => ({top: 110, bottom: 910}) },
+    studies: [],
+  };
+  const position = runInNewContext(source.slice(source.indexOf('function positionStudyHud()'),
+    source.indexOf('function layoutChart()')) + '\npositionStudyHud;', state);
+  position();
+  assert.equal(hud.hidden, true);
+  let rect = { top: 710, height: 170 };
+  state.studies = [{series: {getPane: () => ({getHTMLElement: () => ({getBoundingClientRect: () => rect})})}}];
+  position();
+  assert.equal(hud.hidden, false);
+  assert.equal(hud.style.top, '606px');
+  rect = {top: 590, height: 210};
+  state.activePane = 'macd';
+  position();
+  assert.equal(hud.style.top, '486px');
+  for (const invalid of [{top: 110, height: 800}, {top: 710, height: 0}, {top: 910, height: 20}]) {
+    rect = invalid;
+    position();
+    assert.equal(hud.hidden, true);
+  }
+  rect = {top: 710, height: 170};
+  state.activePane = 'off';
+  position();
+  assert.equal(hud.hidden, true);
+});
+
+test('crosshair reads by timestamp including zero, falls back to latest, and clears on market change', () => {
+  const source = swingSource('app.js');
+  const lookup = source.match(/function readout\(\) \{\n  const bar = ([^;]+);/)[1];
+  const zero = {time: 0}, recent = {time: 100};
+  const state = {bars: [zero, recent], barsByTime: new Map([[0, zero], [100, recent]]), hover: 0};
+  assert.equal(runInNewContext(lookup, state), zero);
+  for (const hover of [undefined, null, 50]) {
+    state.hover = hover;
+    assert.equal(runInNewContext(lookup, state), recent);
+  }
+  assert.match(source, /barsByTime = new Map\(bars\.map\(b => \[b\.time, b\]\)\)/);
+  assert.match(source, /bars = \[\];\n  barsByTime\.clear\(\)/);
+  assert.doesNotMatch(lookup, /\.find\(/);
+});
+
+test('mode tabs only expose selected state and timeframe changes invalidate the tile signature', () => {
+  const source = swingSource('app.js');
+  const html = swingSource('index.html');
+  const tabs = [...html.matchAll(/<button role="tab"[^>]*>/g)].map(m => m[0]);
+  assert.equal(tabs.length, 3);
+  assert.equal(tabs.filter(tab => tab.includes('aria-selected="true"')).length, 1);
+  tabs.forEach(tab => assert.doesNotMatch(tab, /aria-pressed/));
+  assert.match(swingSource('style.css'), /\.mode-tabs button\[aria-selected="true"\]/);
+  const sync = source.slice(source.indexOf('function syncMode()'), source.indexOf('function selectMode('));
+  const tabsSync = sync.slice(sync.indexOf("for (const b of byId('chart-types')"), sync.indexOf('for (const id'));
+  assert.doesNotMatch(tabsSync, /aria-pressed/);
+  const tilesSync = sync.slice(sync.indexOf('for (const [tf, tile]'), sync.indexOf("for (const b of byId('panes')"));
+  const tile = pressed => ({sig: 'cached', button: {
+    getAttribute: () => pressed, setAttribute: (_, next) => { pressed = next; },
+  }});
+  const first = tile('true'), second = tile('false'), other = tile('false');
+  runInNewContext(tilesSync, {shortTiles: new Map([['4h', first], ['1h', second], ['5m', other]]), timeframe: '1h'});
+  assert.equal(first.button.getAttribute(), 'false');
+  assert.equal(second.button.getAttribute(), 'true');
+  assert.equal(first.sig, '');
+  assert.equal(second.sig, '');
+  assert.equal(other.sig, 'cached');
 });

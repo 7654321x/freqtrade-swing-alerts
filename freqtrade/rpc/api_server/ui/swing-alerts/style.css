@@ -39,7 +39,7 @@ button[aria-pressed="true"] { background: #193846; color: white; border-color: #
   border: 0; background: transparent; color: #4b5e6b; font-size: 13px; font-weight: 600;
   padding: 4px 12px; border-radius: 6px; white-space: nowrap;
 }
-.mode-tabs button[aria-pressed="true"] { background: #193846; color: white; }
+.mode-tabs button[aria-selected="true"] { background: #193846; color: white; }
 .mode-tabs button[aria-selected="false"]:hover { background: #e0e8ec; }
 .actions { flex: none; display: flex; align-items: center; gap: 6px; }
 /* Keep the three-panel switch centred even when alerts hide sound/desktop buttons. */

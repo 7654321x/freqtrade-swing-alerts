@@ -64,23 +64,15 @@ const chart = createChart(chartHost, {
   localization: { timeFormatter: stamp },
 });
 let chartWidth = 0, chartHeight = 0, resizeFrame = 0;
-// Lightweight Charts 5.2 returns the whole plot height (all panes) from
-// pane.getHeight(), so read the study pane's top from the pane table instead.
-function studyPaneTop() {
-  const rows = chartHost.querySelectorAll('.tv-lightweight-charts > table > tbody > tr');
-  if (rows.length < 4) return null;
-  const hostTop = chartHost.getBoundingClientRect().top;
-  return Math.round(rows[2].getBoundingClientRect().top - hostTop);
-}
+// Bind to the study series' actual pane, not the chart's internal table rows.
 function positionStudyHud() {
   const hud = byId('study-hud');
-  if (activePane === 'off' || chart.panes().length < 2) {
-    hud.hidden = true;
-    return;
-  }
-  hud.hidden = false;
-  const top = studyPaneTop();
-  if (top != null) hud.style.top = top + 'px';
+  const pane = activePane === 'off' ? null : studies[0]?.series.getPane();
+  const rect = pane?.getHTMLElement()?.getBoundingClientRect();
+  const stage = chartStage.getBoundingClientRect();
+  // A newly created or collapsed pane may not have a usable layout yet.
+  hud.hidden = !rect || rect.height <= 0 || rect.top <= stage.top || rect.top + 6 >= stage.bottom;
+  if (!hud.hidden) hud.style.top = Math.round(rect.top - stage.top + 6) + 'px';
 }
 function layoutChart() {
   resizeFrame = 0;
@@ -179,6 +171,7 @@ const priceGuide = chart.addSeries(LineSeries, { ...guideOptions });
 let kGuide;
 let data;
 let bars = [];
+let barsByTime = new Map();
 let timeframe = '4h';
 let view = 1;
 let stage = 'all';
@@ -449,7 +442,7 @@ function renderRisk() {
 
 let readoutSig = '';
 function readout() {
-  const bar = bars.find(b => b.time === hover) ?? bars.at(-1);
+  const bar = (hover != null ? barsByTime.get(hover) : null) ?? bars.at(-1);
   if (!bar) return;
   const band = data.boll.lines.get(bar.time);
   const pieces = [
@@ -589,7 +582,7 @@ function drawAlerts() {
   const latest = inChan && live ? activePullback(data, selected, bars.at(-1)?.close) : null;
   const badges = chanBadges(shown, layers, price, stamp, live);
   drawChan(shown?.chan_price, layers, selected?.point, latest, badges,
-    new Map(bars.map(b => [b.time,b])));
+    barsByTime);
   showConfirmation(selected, latest);
   if (inChan) {
     byId('preview').hidden = true;
@@ -955,6 +948,7 @@ function display(result) {
   const first = !data;
   bars = result.candles.map(([time, open, high, low, close, volume]) =>
     ({ time, open, high, low, close, volume }));
+  barsByTime = new Map(bars.map(b => [b.time, b]));
   result.boll = bollingerStudy(bars, result.closed_through, result.seconds);
   const closes = freshCloses(data, result, signalMode());
   const risks = watching() && live ? freshBandRisks(data, result, observed) : [];
@@ -1311,7 +1305,6 @@ function syncMode() {
   for (const b of byId('chart-types').querySelectorAll('button')) {
     const target = b.dataset.chart === 'chan' ? (b.dataset.view === 'quant' ? 'quant' : 'chan') : 'boll';
     const active = target === panel;
-    b.setAttribute('aria-pressed', String(active));
     b.setAttribute('aria-selected', String(active));
   }
   for (const id of ['chan-tools', 'chan-key', 'chan-summary']) byId(id).hidden = !inChan;
@@ -1342,8 +1335,12 @@ function syncMode() {
   for (const b of byId('filters').querySelectorAll('button')) {
     b.setAttribute('aria-pressed', String(b.dataset.side === (inChan ? chanSide : side)));
   }
-  for (const [tf, { button }] of shortTiles) {
-    button.setAttribute('aria-pressed', String(tf === timeframe));
+  for (const [tf, tile] of shortTiles) {
+    const pressed = String(tf === timeframe);
+    if (tile.button.getAttribute('aria-pressed') !== pressed) {
+      tile.button.setAttribute('aria-pressed', pressed);
+      tile.sig = '';
+    }
   }
   for (const b of byId('panes').querySelectorAll('button')) {
     b.setAttribute('aria-pressed', String(b.dataset.pane === currentPane()));
@@ -1438,6 +1435,7 @@ function changeMarket(locate = false) {
   byId('evidence').hidden = true;
   renderLab();
   bars = [];
+  barsByTime.clear();
   readings.clear();
   macdReadings.clear();
   byId('values').replaceChildren();
