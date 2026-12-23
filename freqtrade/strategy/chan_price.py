@@ -277,7 +277,10 @@ def price_structure(
             if len(run.ends) < 2 or run.ends[-1].pivot != pivot:
                 continue
             prior = run.ends[-2]
+            # Keep the first observation time even when the provisional endpoint extends.
+            known_at = tail["known_at"] if tail else known
             tail = dict(
+                known_at=known_at,
                 start=times[prior.pivot.at],
                 end=times[pivot.at],
                 from_price=float(prior.pivot.price),

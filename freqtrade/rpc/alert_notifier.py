@@ -25,6 +25,7 @@ from freqtrade.rpc.api_server.swing_alerts import (
     validated_market_bars,
 )
 from freqtrade.rpc.chan_market import chan_snapshot
+from freqtrade.strategy.chan_focus import tier
 from freqtrade.strategy.chan_signals import KINDS
 from freqtrade.strategy.chan_structure import LOWER, SECONDS
 from freqtrade.util import dt_now
@@ -72,7 +73,12 @@ def chan_events(symbol, timeframe, bars, now, enabled):
     if not enabled or not 0 <= now.timestamp() - through <= CONFIRM_TTL:
         return []
     events = []
+    mode = os.getenv("ALERT_CHAN_MODE", "focus").strip().lower()
+    if mode not in {"focus", "all"}:
+        raise ValueError("Invalid ALERT_CHAN_MODE")
     for s in chan_snapshot(bars, timeframe, now)["chan_signals"]:
+        if mode == "focus" and tier(s) != "A":
+            continue
         kind = s["kind"]
         if kind not in enabled or s["confirmed_at"] != through:
             continue

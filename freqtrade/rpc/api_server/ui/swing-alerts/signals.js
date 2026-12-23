@@ -429,6 +429,16 @@ export const views = {
 
 // Chart geometry is retrospective. Only the right-hand close confirms a fractal.
 // Never feed stroke endpoints or overlap boxes into alerts or outcome statistics.
+export function chartView(data, mode, details) {
+  if (!data) return null;
+  if (mode === 'quant') return {...data, chan_signals:[], chan_nested:[], chan_early_warning:null};
+  if (details || !data.chan_focus) return data;
+  return {...data, focusOnly:true,
+    chan_signals:data.chan_focus.signals.filter(s => s.tier === 'A'),
+    chan_nested:data.chan_focus.nested,
+    chan_price:{...data.chan_price, key_levels:data.chan_price.key_levels.filter(l => ['zg','zd'].includes(l.kind))}};
+}
+
 export function chanMarkers(data, all, side, showPoints = false) {
   const geometry = data?.chan_price;
   if (!geometry) return [];
@@ -443,6 +453,7 @@ export function chanMarkers(data, all, side, showPoints = false) {
     const visible =
     s.stage === 'fractal' && s.pivot_time < s.time &&
     s.time + data.seconds === s.closed_at && s.closed_at <= data.closed_through &&
+    (!data.focusOnly || match) &&
     (match || all || !endpoints.size || endpoints.has(s.pivot_time) ||
       (showPoints && s.closed_at === data.latest_pullback?.confirmed_at)) &&
     (side === 'all' || s.side === side);
@@ -686,7 +697,7 @@ export function chanOverlay(chart, series, format = String, renderLevels = () =>
 }
 
 // Lightweight Charts redraws the primitive with the price series during pans and resizes.
-export function alertOverlay(chart, series, formatPrice, formatTime, badgeBounds = () => []) {
+export function alertOverlay(chart, series, formatPrice, formatTime, badgeBounds = () => [], paintReview = () => {}) {
   let items = [];
   let confirmations = [];
   let points = [];
@@ -696,6 +707,7 @@ export function alertOverlay(chart, series, formatPrice, formatTime, badgeBounds
   const renderer = {
     draw(target) {
       target.useMediaCoordinateSpace(({ context: ctx, mediaSize: size }) => {
+        paintReview(ctx, size);
         if (!items.length && !confirmations.length) return;
         const axis = chart.timeScale();
         const visible = axis.getVisibleLogicalRange();
@@ -895,4 +907,64 @@ export function alertOverlay(chart, series, formatPrice, formatTime, badgeBounds
         Number(a.stage === 'watch') - Number(b.stage === 'watch') || b.time - a.time);
     redraw();
   };
+}
+
+export function quantSummary(q, from, to) {
+  const trades = q.trades.filter(t => t.exit_time >= from && t.exit_time < to);
+  const n = trades.length, wins = trades.filter(t => t.pnl_pct > 0).length;
+  const net = trades.reduce((total,t) => total + t.wallet_pct, 0);
+  const blocked = q.vetoed.filter(v => v.time >= from && v.time < to).length;
+  return '共 ' + n + ' 笔 · 胜率 ' + (n ? (100*wins/n).toFixed(1)+'%' : '—') +
+    ' · 累计净收益 ' + (net >= 0 ? '+' : '') + net.toFixed(2) + '% · 风控拦截 ' + blocked + ' 次';
+}
+
+export function drawQuantOverlay(ctx, q, x, y, size, options, selectedId) {
+  if (!q?.supported) return [];
+  const hits = [];
+  const green = '#08785d', red = '#c43850';
+  const line = (a,b,c,d,color,dash) => {
+    ctx.strokeStyle=color;
+    ctx.setLineDash(dash);
+    ctx.beginPath(); ctx.moveTo(a,b); ctx.lineTo(c,d); ctx.stroke();
+    ctx.setLineDash([]);
+  };
+  ctx.save();
+  ctx.lineWidth=1.5;
+  ctx.font='600 12px sans-serif';
+  if (options.vetoed) for (const v of q.vetoed) {
+    const px=x(v.time), wick=y(v.price);
+    if (px == null || wick == null || px < 0 || px > size.width) continue;
+    const py=wick+(v.side==='long' ? 10 : -10);
+    const grey='rgba(102,116,132,.60)';
+    line(px-4,py-4,px+4,py+4,grey,[]);
+    line(px-4,py+4,px+4,py-4,grey,[]);
+    hits.push({x:px,y:py,title:'被拦截：'+v.label});
+  }
+  for (const t of q.trades) {
+    const a=x(t.entry_time), b=x(Math.floor(t.exit_time/300)*300);
+    const c=y(t.entry_price), d=y(t.exit_price);
+    if ([a,b,c,d].includes(null) || b < 0 || a > size.width) continue;
+    const selected=t.id===selectedId;
+    if (selected && options.tradeLevels) {
+      for (const [level,color] of [[t.stop_price,red],[t.breakeven_price,'#778493'],[t.target_price,green]]) {
+        if (level != null && y(level) != null) {
+          const half = a===b ? Math.abs((x(t.entry_time+300) ?? a+6)-a)/2 : 0;
+          line(a-half,y(level),b+half,y(level),color,[3,2]);
+        }
+      }
+    }
+    if (!options.trades) continue;
+    const ink=t.pnl_pct>=0 ? green : red;
+    line(a,c,b,d,ink,[4,3]);
+    const dir=t.side==='long'?1:-1;
+    ctx.fillStyle=dir===1?green:red;
+    ctx.beginPath(); ctx.moveTo(a,c); ctx.lineTo(a-6,c+dir*12); ctx.lineTo(a+6,c+dir*12); ctx.closePath(); ctx.fill();
+    ctx.fillStyle=ink;
+    ctx.beginPath(); ctx.arc(b,d,selected?5:4,0,2*Math.PI); ctx.fill();
+    ctx.fillText(t.exit_reason,Math.max(3,Math.min(size.width-50,b+6)),Math.max(14,d-7));
+    hits.push({x:a,y:c+dir*5,id:t.id,title:(dir===1?'开多 ':'开空 ')+t.entry_price},
+      {x:b,y:d,id:t.id,title:t.exit_reason+' '+t.exit_price+' · '+t.pnl_pct.toFixed(2)+'%'});
+  }
+  ctx.restore();
+  return hits;
 }

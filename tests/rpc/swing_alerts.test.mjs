@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  chartView, drawQuantOverlay, quantSummary, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
@@ -908,4 +908,42 @@ test('badge margins, collision spacing and confirmed leader to parent wick', () 
   assert.equal(context.lineWidth,1);
   assert.equal(rendered.early.top,120);
   assert.equal(rendered.nested[0].top,70);
+});
+
+test('focus keeps only A points and wave winners, details restores raw streams, review hides both', () => {
+  const f = {stage:'fractal',side:'top',pivot_time:0,time:300,closed_at:600};
+  const points = [0,600].map((t,i)=>({pivot_time:t,confirmed_at:t+600,side:'short',kind:i?'1S':'2S'}));
+  const data = {seconds:300,closed_through:1200,as_of:1200,chan_price:{strokes:[],
+    fractals:[f,{...f,pivot_time:600,time:900,closed_at:1200}],key_levels:[{kind:'zg'},{kind:'gg'}]},
+    chan_signals:points,chan_nested:points,chan_early_warning:{time:1200,side:'top'},
+    chan_focus:{signals:points.map((p,i)=>({...p,tier:i?'B':'A'})),nested:[points[1]]}};
+  const focused=chartView(data,'focus',false);
+  assert.deepEqual(chanMarkers(focused,false,'all',true).map(m=>m.point.kind),['2S']);
+  assert.deepEqual(focused.chan_price.key_levels,[{kind:'zg'}]);
+  assert.deepEqual(focused.chan_nested,[points[1]]);
+  assert.equal(chartView(data,'focus',true),data);
+  const review=chartView(data,'quant',true);
+  assert.deepEqual(review.chan_nested,[]);
+  assert.equal(review.chan_early_warning,null);
+  assert.equal(review.chan_signals.length,0);
+  assert.equal(data.chan_nested.length,2);
+});
+
+test('review draws only selected levels, handles exits inside a candle and counts visible closes', () => {
+  const t={id:'a',entry_time:300,exit_time:899,entry_price:100,exit_price:105,side:'long',
+    stop_price:97,breakeven_price:101,target_price:107,exit_reason:'反向平',pnl_pct:4,wallet_pct:.6};
+  const q={supported:true,trades:[t,{...t,id:'b',entry_time:900,exit_time:1200,pnl_pct:-1,wallet_pct:-.15}],
+    vetoed:[{time:600,price:112,side:'short',label:'1H高波动'}]};
+  const lines=[],labels=[];
+  const ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},arc(){},
+    closePath(){},fill(){},stroke(){lines.push(this.strokeStyle);},fillText(s){labels.push(s);}};
+  const draw=opts=>drawQuantOverlay(ctx,q,t=>t/10,p=>p,{width:200,height:200},opts,'a');
+  const hits=draw({trades:true,vetoed:true,tradeLevels:true});
+  assert.deepEqual(labels,['反向平','反向平']);
+  assert.equal(lines.length,7);
+  assert.equal(hits[0].title,'被拦截：1H高波动');
+  assert.deepEqual(hits.filter(h=>h.id==='a').map(h=>h.x),[30,60]);
+  assert.deepEqual(draw({}),[]);
+  assert.equal(quantSummary(q,300,900),'共 1 笔 · 胜率 100.0% · 累计净收益 +0.60% · 风控拦截 1 次');
+  assert.match(quantSummary(q,1500,1800),/共 0 笔 · 胜率 —/);
 });

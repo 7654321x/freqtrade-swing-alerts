@@ -1,6 +1,6 @@
 import { CandlestickSeries, HistogramSeries, LineSeries, LineStyle, createChart } from './chart.mjs';
 import {
-  areaText, chanSummary, activePullback, chanBadges, chaseText,
+  chartView, drawQuantOverlay, quantSummary, areaText, chanSummary, activePullback, chanBadges, chaseText,
   alertOverlay, chanMarkers, chanOverlay, chartLabel, followUp, freshCloses, heading, modeAlerts,
   labelPrice, liveMove, macdColor, markersAt, markerTime, newChanFractals, pattern, pendingAlert,
   divergencePoints, duration, filterSignals, icon, isStructure, keyOf, momentumNote, pollDelay, review,
@@ -55,7 +55,10 @@ const volumes = chart.addSeries(HistogramSeries, {
 });
 volumes.priceScale().applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
 let badgeBounds = [];
-const draw = alertOverlay(chart, candles, price, stamp, () => badgeBounds);
+const draw = alertOverlay(chart, candles, price, stamp, () => badgeBounds, (ctx, size) => {
+  hits = drawQuantOverlay(ctx, reviewing() ? data?.quant_overlay : null,
+    t => chart.timeScale().timeToCoordinate(t), p => candles.priceToCoordinate(p), size, quantLayers, tradeId);
+});
 const levelRail = element('div', '', 'level-rail');
 byId('chart').append(levelRail);
 let lastLevels = '';
@@ -90,6 +93,13 @@ const drawChan = chanOverlay(chart, candles, price, rows => {
 });
 let inChan = new URLSearchParams(location.search).get('view') === 'chan';
 const chanLayers = { advance:true, strokes: true, zones: true, confirm: true, all: false, levels: true, points: true, power: false };
+let chanView = 'focus', tradeId = null, hits = [];
+const reviewing = () => inChan && chanView === 'quant';
+const quantLayers = {trades:true, vetoed:true, tradeLevels:true, background:false};
+const tip = element('div', '', 'quant-tip');
+tip.hidden = true;
+byId('chart').append(tip);
+const currentView = () => chartView(data, chanView, chanLayers.all);
 const chanSeen = new Map();
 let chanPane = 'off';
 let chanSide = 'all';
@@ -456,7 +466,8 @@ function range(at) {
 }
 
 function visibleAlerts() {
-  if (inChan) return chanMarkers(data, chanLayers.all, chanSide, chanLayers.points);
+  if (reviewing()) return [];
+  if (inChan) return chanMarkers(currentView(), chanLayers.all, chanSide, chanLayers.points);
   return filterSignals(data, signalMode(), stage, side);
 }
 
@@ -467,10 +478,13 @@ function selectedWarning() {
 
 function drawAlerts() {
   const alerts = visibleAlerts();
-  byId('chart').classList.toggle('has-levels', inChan && chanLayers.levels && Boolean(data?.chan_price?.key_levels?.length || selected?.point));
+  const shown = inChan ? currentView() : null;
+  const layers = reviewing() ? {zones:quantLayers.background, strokes:quantLayers.background} : chanLayers;
+  byId('chart').classList.toggle('has-levels', Boolean(inChan && layers.levels &&
+    (shown?.chan_price?.key_levels?.length || selected?.point)));
   const latest = inChan && live ? activePullback(data, selected, bars.at(-1)?.close) : null;
-  const badges = chanBadges(inChan ? data : null, chanLayers, price, stamp, live);
-  drawChan(inChan ? data?.chan_price : null, chanLayers, selected?.point, latest, badges,
+  const badges = chanBadges(shown, layers, price, stamp, live);
+  drawChan(shown?.chan_price, layers, selected?.point, latest, badges,
     new Map(bars.map(b => [b.time,b])));
   showConfirmation(selected, latest);
   if (inChan) {
@@ -529,7 +543,7 @@ function updateSummary(alerts) {
       geom.fractals.length + ' 个分型 · ' + geom.strokes.length + ' 笔 · ' + geom.zones.length + ' 个笔中枢' :
       '请重启本地看板以加载缠论数据';
     byId('chan-note').textContent = !geom ? '' :
-      (chanLayers.all || !geom.strokes.length ? '全部分型' : chanLayers.points ? '笔端点与买卖点' : '只标笔端点') +
+      (chanLayers.all ? '全部分型' : '精选 A 级买卖点') +
       ' · 当前 ' + alerts.length + ' 条 · 按确认时间排序';
     return;
   }
@@ -728,7 +742,40 @@ function explainOriginal(alert, top) {
   byId('follow').textContent = result[f.state];
 }
 
+function updateQuantSummary() {
+  if (!reviewing()) return;
+  const q = data?.quant_overlay;
+  const window = chart.timeScale().getVisibleRange();
+  byId('quant-summary').textContent = timeframe !== '5m' ? '量化复盘基于 5m 多周期策略' :
+    q?.supported && window ? '模拟 · 可见平仓 ' + quantSummary(q,window.from,window.to+300) :
+    q?.message ?? '正在加载模拟复盘';
+}
+
+function tradeHistory() {
+  selected = null;
+  const q = data?.quant_overlay;
+  const trades = q?.trades ?? [];
+  const active = trades.find(t => t.id === tradeId) ?? trades.at(-1);
+  tradeId = active?.id;
+  byId('closed').textContent = '单合约模拟 · 每笔 150 U / 初始 1,000 U · 含手续费和滑点，未计资金费';
+  byId('chan-count').textContent = active ? (active.side === 'long' ? '开多' : '开空') +
+    ' · ' + (active.pattern === 'turn' ? '反转' : '扫单') + '后突破 · ' + active.exit_reason : '暂无已平仓交易';
+  byId('chan-note').textContent = active ? '止损 ' + price(active.stop_price) + ' · 保本 ' +
+    price(active.breakeven_price) + ' · 2.2R 目标 ' + price(active.target_price) : '';
+  byId('history').replaceChildren(...trades.slice().reverse().map(t => {
+    const button = element('button','');
+    button.setAttribute('aria-current', String(t.id === tradeId));
+    button.append(element('strong', stamp(t.entry_time) + (t.side==='long'?' 多 ':' 空 ') + price(t.entry_price)),
+      element('div', stamp(t.exit_time) + ' ' + t.exit_reason + ' ' + price(t.exit_price) + ' · ' + t.pnl_pct.toFixed(2) + '%'));
+    button.onclick = () => { tradeId=t.id; range(t.entry_time); tradeHistory(); };
+    return button;
+  }));
+  updateQuantSummary();
+  drawAlerts();
+}
+
 function historyList(reset = false) {
+  if (reviewing()) return tradeHistory();
   const list = byId('history');
   const alerts = visibleAlerts().reverse();
   updateSummary(alerts);
@@ -889,6 +936,7 @@ async function getData(signal, tf = timeframe, shortOnly = false) {
   if (!shortOnly) syncLogin();
   const query = new URLSearchParams({ symbol: symbol.value, timeframe: tf, breaches: 'false' });
   query.set('structure', 'true');
+  if (reviewing() && !shortOnly) query.set('quant','true');
   query.set('stroke_mode', byId('stroke-mode').value);
   if (shortOnly) query.set('short_only', 'true');
   const request = () => fetch('/api/v1/swing-alerts?' + query, {
@@ -1000,6 +1048,7 @@ switches('panes', item => {
 });
 switches('chart-types', item => {
   if (inChan === (item.chart === 'chan')) return;
+  const wasReview = reviewing();
   inChan = item.chart === 'chan';
   const url = new URL(location.href);
   if (inChan) url.searchParams.set('view', 'chan');
@@ -1010,7 +1059,8 @@ switches('chart-types', item => {
   renderBands();
   renderStudy();
   byId('toast').querySelector('button').click();
-  historyList(true);
+  if (wasReview || reviewing()) changeMarket();
+  else historyList(true);
   reportState(false, true);
 });
 byId('stroke-mode').onchange = () => {
@@ -1018,7 +1068,23 @@ byId('stroke-mode').onchange = () => {
   shortErrors.clear();
   changeMarket();
 };
-for (const button of byId('chan-tools').querySelectorAll('button')) {
+switches('chan-views', item => {
+  if (chanView === item.view) return;
+  chanView = item.view;
+  syncMode();
+  changeMarket();
+});
+byId('quant-five').onclick = () => byId('intervals').querySelector('[data-tf="5m"]').click();
+for (const button of byId('quant-tools').querySelectorAll('button')) {
+  button.onclick = () => {
+    const key = button.dataset.quant;
+    quantLayers[key] = !quantLayers[key];
+    button.setAttribute('aria-pressed',String(quantLayers[key]));
+    tip.hidden = true;
+    drawAlerts();
+  };
+}
+for (const button of byId('chan-tools').querySelectorAll('[data-layer]')) {
   button.onclick = () => {
     const layer = button.dataset.layer;
     chanLayers[layer] = !chanLayers[layer];
@@ -1074,6 +1140,14 @@ function syncMode() {
   byId('history').setAttribute('aria-label', inChan ? '点击分型定位极值 K 线' : '点击预警定位 K 线');
   byId('chart').setAttribute('aria-label', inChan ?
     '缠论 K 线图。顶底标在极值处，打开确认信号后蓝勾标在确认 K 线的收盘价。' : chartDescription);
+  document.body.classList.toggle('quant-view',reviewing());
+  byId('quant-tools').hidden = byId('quant-strip').hidden = !reviewing();
+  byId('quant-five').hidden = timeframe === '5m';
+  if (reviewing()) {
+    byId('record-title').textContent = '模拟成交';
+    byId('history').setAttribute('aria-label','点击成交定位开仓');
+    byId('chart').setAttribute('aria-label','5 分钟模拟交易轨迹和风控拦截');
+  }
   volumes.applyOptions({ visible: !inChan });
   candles.priceScale().applyOptions({ scaleMargins: { top: 0.16, bottom: inChan ? 0.2 : 0.28 } });
   byId('stages').hidden = !isStructure(mode);
@@ -1166,7 +1240,10 @@ function changeMarket(locate = false) {
   byId('preview').hidden = true;
   byId('quality').hidden = true;
   tellHost('state', { text: '切换行情中', state: '', reset: true });
-  data = selected = hover = null;
+  data = selected = hover = tradeId = null;
+  hits = [];
+  tip.hidden = true;
+  updateQuantSummary();
   byId('chart').classList.remove('has-levels');
   drawChan(null, chanLayers);
   byId('chan-count').textContent = byId('chan-note').textContent = '';
@@ -1197,7 +1274,25 @@ function changeMarket(locate = false) {
   refresh();
 }
 chart.subscribeCrosshairMove(event => { hover = event.time; readout(); });
+chart.timeScale().subscribeVisibleTimeRangeChange(updateQuantSummary);
+function hitAt(point) {
+  if (!point || !reviewing()) return;
+  return hits.findLast(h => Math.hypot(h.x-point.x,h.y-point.y) <= 9);
+}
+chart.subscribeCrosshairMove(({point}) => {
+  const hit = hitAt(point);
+  tip.hidden = !hit;
+  if (!hit) return;
+  tip.textContent = hit.title;
+  tip.style.left = Math.max(0,Math.min(point.x+10,byId('chart').clientWidth-tip.offsetWidth-6))+'px';
+  tip.style.top = Math.max(0,point.y-tip.offsetHeight-10)+'px';
+});
 chart.subscribeClick(event => {
+  if (reviewing()) {
+    const hit = hitAt(event.point);
+    if (hit?.id) { tradeId = hit.id; tradeHistory(); }
+    return;
+  }
   const matches = markersAt(visibleAlerts(), event.time, inChan && chanLayers.confirm);
   const prior = selectedWarning();
   if (!matches.length && prior && prior.time === event.time) {

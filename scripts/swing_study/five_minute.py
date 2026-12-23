@@ -81,6 +81,10 @@ def prepare_5m(market, coin, rules):
     return path, signals
 
 
+# A filled position whose exit is not yet observable in a live replay window.
+OPEN_POSITION = object()
+
+
 def limit_outcome(path, signal, cost):
     """Use the next open as the quote proxy. An untouched limit expires after one candle."""
     fee, slip = cost
@@ -97,6 +101,8 @@ def limit_outcome(path, signal, cost):
     opposite = path.exit_short if short else path.exit_long
     armed = False
     for j in range(i, i + HORIZON):
+        if j >= len(path.opening):
+            return OPEN_POSITION
         if path.volume[j] <= 0:
             continue  # No observable fill on a zero-volume candle.
         start = signal.entry_time + (j - i) * STEP_SECONDS
@@ -116,11 +122,15 @@ def limit_outcome(path, signal, cost):
             rate, reason, at = target, "target", start + STEP_SECONDS - 1
             break
         if opposite[j]:
+            if j + 1 >= len(path.opening):
+                return OPEN_POSITION
             rate, reason, at = path.opening[j + 1], "opposite_deep", start + STEP_SECONDS
             break
         if j > i and d * (best - arm) >= 0:
             armed, stop = True, neutral  # First active on the following candle.
     else:
+        if i + HORIZON >= len(path.opening):
+            return OPEN_POSITION
         rate, reason, at = path.opening[i + HORIZON], "time_4h", signal.label_at
 
     quantity = NOTIONAL / entry
@@ -160,7 +170,7 @@ def eligible(signals, start, end):
     return [s for s in signals if left <= s.entry_time and s.label_at < right]
 
 
-def portfolio(signals, paths, cost, rules, *, wallet=WALLET):
+def portfolio(signals, paths, cost, rules, *, wallet=WALLET, on_skip=None):
     """Each fold starts flat. Commit future P&L only when the relevant fill becomes known."""
     book = RiskBook(wallet, rules)
     pending = {}
@@ -186,10 +196,17 @@ def portfolio(signals, paths, cost, rules, *, wallet=WALLET):
         ):
             reason = "capacity"
         if reason:
+            if on_skip:
+                on_skip(s, reason)
             skipped[reason] += 1
             continue
         record = limit_outcome(paths[s.pair], s, cost)
+        if record is OPEN_POSITION:
+            pending[s.pair] = (float("inf"), s.short, None)
+            continue
         if record is None:
+            if on_skip:
+                on_skip(s, "unfilled")
             skipped["unfilled"] += 1
         # Both a filled and a waiting order reserve the slot throughout the entry bar.
         release_at = record["exit_time"] if record is not None else s.entry_time + STEP_SECONDS

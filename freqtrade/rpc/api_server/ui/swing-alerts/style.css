@@ -291,3 +291,11 @@ a { color: inherit; }
   #stages { gap: 2px; }
   #stages button { padding: 5px; font-size: 12px; }
 }
+#chan-tools #chan-views [aria-pressed="true"] { background:#225b96; color:white; border-color:#225b96; }
+.quant-view #chan-tools > :is([data-layer], #stroke-mode), .quant-view :is(#chan-key,#filters,#inspector) { display:none; }
+#quant-tools, #quant-strip { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+#quant-strip { margin:4px 16px; padding:7px 10px; font-size:12px; background:#edf5fc; color:#214f7c; border-radius:6px; }
+#quant-five { padding:3px 9px; }
+.quant-tip { position:absolute; pointer-events:none; z-index:6; background:#21364a; color:white; padding:6px 9px; font-size:12px; border-radius:5px; max-width:calc(100% - 24px); }
+.quant-view #history button { line-height:1.7; }
+.quant-view #chan-note { white-space:pre-line; }

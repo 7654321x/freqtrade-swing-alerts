@@ -102,6 +102,16 @@
         </div>
         <div class="chart-controls">
           <div id="chan-tools" role="group" aria-label="缠论主图标注" hidden>
+            <div class="switches" id="chan-views" role="group" aria-label="看盘和复盘">
+              <button data-view="focus" aria-pressed="true">精选看盘</button>
+              <button data-view="quant" aria-pressed="false">量化复盘</button>
+            </div>
+            <div id="quant-tools" hidden>
+              <button data-quant="trades" aria-pressed="true">开平仓轨迹</button>
+              <button data-quant="vetoed" aria-pressed="true">风控拦截 ×</button>
+              <button data-quant="tradeLevels" aria-pressed="true">止损/目标三线</button>
+              <button data-quant="background" aria-pressed="false">笔与中枢</button>
+            </div>
             <select id="stroke-mode" aria-label="成笔规则">
               <option value="new">新笔</option><option value="classic">老笔</option>
             </select>
@@ -112,7 +122,7 @@
             <button data-layer="advance" aria-pressed="true">提前预警</button>
             <button data-layer="power" aria-pressed="false" title="同向 MACD 柱面积比，缩放过密时点击端点查看">笔力度</button>
             <button data-layer="confirm" aria-pressed="true" title="蓝勾标在分型确认那根 K 线的收盘价，点击查看确认时间">确认信号</button>
-            <button data-layer="all" aria-pressed="false" title="关闭时保留笔端点和已开启的买卖点，未成笔时显示已确认分型">全部分型</button>
+            <button data-layer="all" aria-pressed="false" title="展开全部分型、B 级买卖点和原始区间套">显示全部细节</button>
           </div>
           <div id="stages" role="group" aria-label="筛选预警阶段" hidden>
             <button data-stage="all" aria-pressed="true">全部标记</button>
@@ -128,6 +138,10 @@
             <button data-range="1" aria-pressed="true">21 天</button>
             <button data-range="2" aria-pressed="false">60 天</button>
           </div>
+        </div>
+        <div id="quant-strip" hidden>
+          <span id="quant-summary" role="status"></span>
+          <button id="quant-five">切换到 5m</button>
         </div>
         <div id="chan-confirmation" role="status" aria-label="所选分型的确认时间和价格" hidden></div>
         <div id="study">

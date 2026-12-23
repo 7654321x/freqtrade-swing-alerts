@@ -7,6 +7,7 @@ from math import isfinite
 import ccxt
 import pandas as pd
 
+from freqtrade.strategy.chan_focus import select_focus_signals
 from freqtrade.strategy.chan_nesting import nested_early_signals, parent_timeline
 from freqtrade.strategy.chan_price import detect_early_warning
 from freqtrade.strategy.chan_signals import chan_analysis
@@ -83,6 +84,7 @@ def chan_snapshot(bars, timeframe, now, *, stroke_mode="new", chart=None, lower=
     changes = {} if lower else None
     result = chan_analysis(visible, interval, now, chart["macd"], stroke_mode, changes=changes)
     result.update(chan_nested=[], chan_early_warning=None)
+    result["chan_focus"] = select_focus_signals(result["chan_price"], result["chan_signals"], [])
     if visible.empty or visible.date.iloc[-1] + interval != now.floor(interval):
         result["chan_price"]["key_levels"] = []
         result["chan_position"] = "none"
@@ -103,6 +105,9 @@ def chan_snapshot(bars, timeframe, now, *, stroke_mode="new", chart=None, lower=
         parent = dict(timeframe=timeframe, bands=parent_timeline(visible, interval, changes))
         result["chan_nested"] = nested_early_signals(
             parent, child, pd.Timedelta(seconds=SECONDS[LOWER[timeframe]]), now
+        )
+        result["chan_focus"] = select_focus_signals(
+            result["chan_price"], result["chan_signals"], result["chan_nested"]
         )
     return result
 

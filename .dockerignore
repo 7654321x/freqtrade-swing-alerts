@@ -4,6 +4,13 @@
 !swing_viewer.py
 !scripts/run_alert_notifier.py
 !scripts/start_paper_bot.sh
+!scripts/check_swing_alerts.py
+!scripts/check_swing_top_short.py
+!scripts/swing_study/__init__.py
+!scripts/swing_study/five_minute.py
+!scripts/swing_study/history.py
+!scripts/swing_study/inputs.py
+!scripts/swing_study/replay.py
 !freqtrade/**/*.py
 !freqtrade/rpc/bollinger_events.mjs
 !freqtrade/exchange/binance_leverage_tiers.json

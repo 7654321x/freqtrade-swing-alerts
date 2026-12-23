@@ -108,6 +108,7 @@ def snapshot(
     *,
     breaches: bool = True,
     short_only: bool = False,
+    quant: bool = False,
     stroke_mode: Literal["new", "classic"] = "new",
 ) -> dict:
     bars = validated_market_bars(symbol, rows, now, timeframe)
@@ -129,6 +130,14 @@ def snapshot(
             chan = chan_snapshot(bars, timeframe, now, stroke_mode=stroke_mode)
             base.update(chan_signals=chan["chan_signals"][-1:], chan_position=chan["chan_position"])
         return base
+    if quant:
+        if timeframe == "5m":
+            from freqtrade.rpc.quant_overlay import build_quant_5m_overlay
+
+            hourly = validated_market_bars(symbol, public_klines(symbol, timeframe="1h"), now, "1h")
+            base["quant_overlay"] = build_quant_5m_overlay(bars, hourly, now)
+        else:
+            base["quant_overlay"] = {"supported": False, "message": "量化复盘仅支持 5m 周期"}
     preview = None
     if timeframe == "4h" and not pending.empty:
         candidate = pending.iloc[0]
@@ -176,6 +185,7 @@ def monitor_snapshot(
     *,
     breaches: bool = True,
     short_only: bool = False,
+    quant: bool = False,
     stroke_mode: Literal["new", "classic"] = "new",
 ) -> dict:
     """Use the paper bot's actual closed candles. Only fetch the live bar separately."""
@@ -189,6 +199,7 @@ def monitor_snapshot(
             structure=structure,
             breaches=breaches,
             short_only=short_only,
+            quant=quant,
             stroke_mode=stroke_mode,
         )
     pair = symbol.removesuffix("USDT") + "/USDT:USDT"
@@ -207,6 +218,7 @@ def monitor_snapshot(
             structure=structure,
             breaches=breaches,
             short_only=short_only,
+            quant=quant,
             stroke_mode=stroke_mode,
         )
 
@@ -229,6 +241,7 @@ def monitor_snapshot(
         structure=structure,
         breaches=breaches,
         short_only=short_only,
+        quant=quant,
         stroke_mode=stroke_mode,
     )
     result["paper_bot"] = {
@@ -248,6 +261,7 @@ def swing_alerts(
     rpc: RPC | None = Depends(get_rpc_optional),
     breaches: bool = True,
     short_only: bool = False,
+    quant: bool = False,
     stroke_mode: Literal["new", "classic"] = "new",
 ):
     response.headers["Cache-Control"] = "no-store"
@@ -259,6 +273,7 @@ def swing_alerts(
             structure,
             breaches=breaches,
             short_only=short_only,
+            quant=quant,
             stroke_mode=stroke_mode,
         )
     except ccxt.BadSymbol as error:

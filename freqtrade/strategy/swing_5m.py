@@ -143,7 +143,7 @@ def indicators(bars, hourly, as_of):
     return merged
 
 
-def entries(frame, rules):
+def entries(frame, rules, *, audit=None):
     """Require the first closed follow-through after a deep sweep or turn."""
     ready = frame.environment_ready & frame.entry_atr.gt(0) & frame.setup_ready
     frame["enter_tag"] = ""
@@ -155,7 +155,24 @@ def entries(frame, rules):
         space = frame[f"{side}_space"]
         frame.loc[follow, "expected_move_pct"] = space
         aligned = frame.slope_1h.le(0.25) if short else frame.slope_1h.ge(-0.25)
-        take = follow & ready & aligned & space.ge(rules.min_space)
+        enough = space.ge(rules.min_space)
+        take = follow & ready & aligned & enough
+        if audit is not None:
+            for j in np.flatnonzero(follow):
+                codes = []
+                if not ready.iat[j]:
+                    high = (
+                        frame.get("is_high_vol_1h") is not None
+                        and frame.date_1h.iat[j] == (frame.date.iat[j] + STEP).floor("h") - HOUR
+                        and pd.notna(frame.is_high_vol_1h.iat[j])
+                        and frame.is_high_vol_1h.iat[j]
+                    )
+                    codes.append("high_vol" if high else "not_ready")
+                if "not_ready" not in codes and not aligned.iat[j]:
+                    codes.append("trend_veto")
+                if "not_ready" not in codes and not enough.iat[j]:
+                    codes.append("low_space")
+                audit(int(j), side, codes)
         frame[f"enter_{side}"] = take.astype(int)
         positions = np.flatnonzero(take)
         turns = frame.swing_turn.to_numpy()[positions - offset.to_numpy()[positions]]
