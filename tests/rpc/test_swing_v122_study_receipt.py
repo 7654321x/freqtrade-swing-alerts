@@ -3,15 +3,16 @@
 import json
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 import pandas as pd
 
 from freqtrade.rpc import study_receipt
-from freqtrade.rpc.strategy_registry import REGISTRY
+from freqtrade.rpc.api_server.swing_alerts import chart_candles
+from freqtrade.rpc.strategy_registry import REGISTRY, OverlayContext
 from freqtrade.rpc.study_receipt import FILENAME, KEYS, VIEWS, emit_chart_receipt
+from freqtrade.strategy.price_action import WARMUP
 
 
 START = int(pd.Timestamp("2022-01-01T00:00Z").timestamp())
@@ -63,7 +64,16 @@ class StudyReceiptTests(TestCase):
     def ctx(self, tf="1h", right=None, symbol="ETHUSDT", cost="mixed"):
         now = pd.Timestamp(self.until if right is None else right, unit="s", tz="UTC")
         bars = pd.DataFrame({"date": [pd.Timestamp(START, unit="s", tz="UTC"), now]})
-        return SimpleNamespace(timeframe=tf, cost_tier=cost, symbol=symbol, bars=bars, as_of=now)
+        return OverlayContext(
+            symbol=symbol,
+            timeframe=tf,
+            cost_tier=cost,
+            bars=bars,
+            as_of=now,
+            snapshot={"candles": [[int(t.timestamp())] for t in bars.date]},
+            signals=pd.DataFrame(),
+            hourly=lambda: None,
+        )
 
     def test_atomic_export_strips_private_fields_and_binds_all_four_real_views(self):
         self.emit()
@@ -130,6 +140,74 @@ class StudyReceiptTests(TestCase):
         # Specific symbol without fills; this is a verified empty in-range slice.
         out = REGISTRY.render("funding_reversal", self.ctx(symbol="BTCUSDT"))
         self.assertEqual(out["drawer"]["summary"]["trades"], 0)
+
+    def test_complete_trade_must_fit_visible_chart_not_hidden_warmup(self):
+        for (strategy, tf), (key, _) in VIEWS.items():
+            with self.subTest(strategy=strategy, tf=tf):
+                step = study_receipt.SECONDS[tf]
+                bars = pd.DataFrame(
+                    {
+                        "date": pd.date_range(
+                            pd.Timestamp(START, unit="s", tz="UTC"),
+                            periods=WARMUP + 8,
+                            freq=pd.Timedelta(seconds=step),
+                        ),
+                        "open": 50.0,
+                        "high": 52.0,
+                        "low": 48.0,
+                        "close": 51.0,
+                        "volume": 1.0,
+                    }
+                )
+                visible = chart_candles(bars)
+                left = visible[0][0]
+                right = visible[-1][0]
+                self.until = right
+                self.ledgers = {k: [] for k in KEYS}
+                self.ledgers[key] = [
+                    row(
+                        entry_time=left - step,
+                        exit_time=left + step,
+                        partial_time=None,
+                        partial_price=None,
+                    ),
+                    row(
+                        entry_time=left,
+                        exit_time=left + 2 * step,
+                        partial_time=left + step,
+                        partial_price=49.0,
+                    ),
+                    row(
+                        entry_time=left + 3 * step,
+                        exit_time=right,
+                        exit_reason="terminal",
+                        partial_time=None,
+                        partial_price=None,
+                    ),
+                ]
+                self.emit()
+                ctx = OverlayContext(
+                    symbol="ETHUSDT",
+                    timeframe=tf,
+                    bars=bars,
+                    as_of=bars.date.iat[-1],
+                    snapshot={"candles": visible},
+                    signals=pd.DataFrame(),
+                    hourly=lambda: None,
+                )
+                out = REGISTRY.render(strategy, ctx)
+                trades = out["drawer"]["trades"]
+                self.assertEqual([t["id"] for t in trades], [f"{key}:1", f"{key}:2"])
+                self.assertEqual(out["drawer"]["summary"]["trades"], 2)
+                self.assertEqual(len(out["markers"]), 5)
+                self.assertTrue(all(m["time"] in {c[0] for c in visible} for m in out["markers"]))
+                self.assertTrue(
+                    all(
+                        line["start_time"] >= left and line["end_time"] < right
+                        for line in out["lines"]
+                    )
+                )
+                self.assertEqual(len(ctx.bars), WARMUP + 8)
 
     def test_bad_trade_or_missing_cohort_does_not_replace_good_receipt(self):
         self.emit()

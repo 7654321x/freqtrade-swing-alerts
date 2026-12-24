@@ -4,7 +4,7 @@
 
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, NotRequired, TypedDict
 
 import pandas as pd
@@ -317,6 +317,14 @@ def trend_breakout(ctx):
     return trend_overlay(ctx)
 
 
+def _visible_study(ctx, strategy):
+    # Snapshot candles omit indicator warm-up bars. A closed research trade is
+    # displayable only when its complete entry/exit path fits the actual chart.
+    first = pd.Timestamp(ctx.snapshot["candles"][0][0], unit="s", tz="UTC")
+    visible = ctx.bars.loc[ctx.bars.date >= first]
+    return study_overlay(replace(ctx, bars=visible), strategy)
+
+
 @REGISTRY.register(
     "funding_reversal",
     "资金费率反转（1.22 离线研究）",
@@ -326,7 +334,7 @@ def trend_breakout(ctx):
     BASE_CONTROLS,
 )
 def funding_reversal(ctx):
-    return study_overlay(ctx, "funding_reversal")
+    return _visible_study(ctx, "funding_reversal")
 
 
 @REGISTRY.register(
@@ -338,4 +346,4 @@ def funding_reversal(ctx):
     [_control("trades", "开平仓")],
 )
 def cs_momentum(ctx):
-    return study_overlay(ctx, "cs_momentum")
+    return _visible_study(ctx, "cs_momentum")
