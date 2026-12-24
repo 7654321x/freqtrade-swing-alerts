@@ -71,3 +71,22 @@ Freqtrade 原生对照（本地 `user_data/backtest_results/swing_study/native_s
 仅使用 `--save` 会以本地历史重建报告，不保留本次追加周的统计。页面只读 panel.json（本地 `user_data/backtest_results/swing_study/panel.json`），不会根据账户或实时行情重训。移走该文件后研究表不可用，原行情和顶空标记可继续查看。
 
 统一模拟汇总（本地 `user_data/backtest_results/swing_study/summary.csv`） · 逐笔成本（本地 `user_data/backtest_results/swing_study/trades.csv`） · 信号与因子（本地 `user_data/backtest_results/swing_study/signals.csv`） · 分环境统计（本地 `user_data/backtest_results/swing_study/regimes.csv`） · 选参和验证结果（本地 `user_data/backtest_results/swing_study/models.json`）
+
+## v1.22 永续结构性 Alpha 研究（只读）
+
+此实验不启用实盘或模拟盘，也不修改既有策略默认行为。固定 BTC、ETH、SOL、BNB、XRP、DOGE、ADA、LINK、LTC、AVAX 十个 USDT 永续合约；仅使用公开历史数据。
+
+```sh
+python scripts/download_multi_year_data.py
+python scripts/download_multi_year_data.py --verify-only
+python scripts/run_v1_22_comparative_study.py --phase dev
+python scripts/run_v1_22_comparative_study.py --phase preview
+python scripts/run_v1_22_comparative_study.py --phase lock
+python scripts/run_v1_22_comparative_study.py --phase sealed --workers 3
+```
+
+- 区间为 UTC 右开：Dev 2022-01-01 至 2024-07-01；Fresh 2024-07-01 至 2025-08-13；Sealed 2025-08-13 至 2026-12-21。Fresh 尾部与 1.21 的历史诊断区间重叠，Sealed 已在 1.21 研究过，均不代表全新盲测数据。
+- 保留原生 1h/4h/1d 数据；研究统一从完整小时 K 线聚合，记录原生高周期差异。真实毫秒资金费时间仅在已结算后可用于信号；历史费率记录缺标记价时，明确区分官方同小时标记价开盘代理。小时 OHLC 无法证明逐笔成交、队列、强平或瞬时资金费先后。
+- A 为资金费拥挤度过滤反转，含不加过滤的同口径对照；B 为市场中性轮动、BTC 大势顺势轮动（震荡对冲或空仓）；C 为预先指定的 50/50 双账户共享风险预算对照。报告保留全部三档成本和固定单因素扰动的失败结果。
+- 封印前固定源码、数据与实验配置。一旦封印已开启，`--resume` 仅可续同一锁定实验的未完成情景，不重新计算已持久化的情景或选择新参数。结果存于本地 `user_data/study_reports/v1_22_comparative_report.md` 和 `v1_22/`；不会被提交至公共仓库。
+- 看盘顶部资金费率反转和跨币种轮动视图只展示固定 Mixed 中心方案的已完成、可校验历史研究成交；不是实时预警。缺少有效收据时明确显示无法核验。Docker 如需复盘，可选仅只读挂载 `user_data/study_reports/v1_22_chart_receipt.json`、`user_data/study_reports/v1_22/protocol_lock.json`、`user_data/study_reports/v1_22/sealed_result.json` 至容器对应路径，避免挂载私人账户配置或完整数据目录。

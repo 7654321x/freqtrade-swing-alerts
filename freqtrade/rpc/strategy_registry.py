@@ -11,6 +11,7 @@ import pandas as pd
 
 from freqtrade.rpc.quant_overlay import build_quant_5m_overlay
 from freqtrade.rpc.strategy_replay import paper_4h_overlay, rule_overlay, trade_overlay
+from freqtrade.rpc.study_receipt import study_overlay
 from freqtrade.rpc.trend_replay import trend_overlay
 from freqtrade.strategy.chan_structure import LOWER
 from freqtrade.strategy.swing_5m_core import CostTier
@@ -314,3 +315,27 @@ def rule_backtest(ctx):
 )
 def trend_breakout(ctx):
     return trend_overlay(ctx)
+
+
+@REGISTRY.register(
+    "funding_reversal",
+    "资金费率反转（1.22 离线研究）",
+    "量化策略",
+    "1h",
+    ["1h", "4h"],
+    BASE_CONTROLS,
+)
+def funding_reversal(ctx):
+    return study_overlay(ctx, "funding_reversal")
+
+
+@REGISTRY.register(
+    "cs_momentum",
+    "跨币种强弱轮动（1.22 离线研究）",
+    "量化策略",
+    "1d",
+    ["1d", "4h"],
+    [_control("trades", "开平仓")],
+)
+def cs_momentum(ctx):
+    return study_overlay(ctx, "cs_momentum")

@@ -49,7 +49,15 @@ class StrategyRegistryTests(TestCase):
             listing = self.client.get(URL + "/strategies").json()["strategies"]
             self.assertEqual(
                 [x["id"] for x in listing],
-                ["chan", "swing_5m", "swing_4h", "rule_backtest", "trend_breakout"],
+                [
+                    "chan",
+                    "swing_5m",
+                    "swing_4h",
+                    "rule_backtest",
+                    "trend_breakout",
+                    "funding_reversal",
+                    "cs_momentum",
+                ],
             )
             self.assertEqual(len({x["group"] for x in listing}), 2)
             for x in listing:
