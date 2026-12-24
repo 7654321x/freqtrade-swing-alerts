@@ -200,6 +200,7 @@ docker-compose-*.yml
 !/tests/rpc/__init__.py
 !/tests/strategy/__init__.py
 !/tests/rpc/swing_alerts.test.mjs
+!/tests/rpc/indicators.test.mjs
 !/tests/rpc/test_swing*.py
 !/tests/rpc/test_alert_notifier.py
 !/tests/rpc/test_chan_market.py

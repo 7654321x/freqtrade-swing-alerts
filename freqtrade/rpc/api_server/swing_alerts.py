@@ -53,6 +53,7 @@ def viewer_asset(asset: str):
     files = {
         "app.js": "text/javascript",
         "signals.js": "text/javascript",
+        "indicators.js": "text/javascript",
         "style.css": "text/css",
         "frequi.js": "text/javascript",
         "frequi.css": "text/css",

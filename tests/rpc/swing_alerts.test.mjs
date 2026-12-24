@@ -1,4 +1,5 @@
 import test from 'node:test';
+import './indicators.test.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -8,7 +9,7 @@ import {
   divergencePoints, duration, filterSignals, indicatorSelection, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, freshCloses, pivotKey, warningOutcome,
-  bollFromQuery, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
+  bollFromQuery, indicatorPreferences, indicatorKeys, studyKeys, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
 } from '../../freqtrade/rpc/api_server/ui/swing-alerts/signals.js';
 import { localLogin, paperLogin } from '../../freqtrade/rpc/api_server/ui/swing-alerts/session.js';
 
@@ -253,7 +254,7 @@ test('strategy selection is data-driven and preserves independent indicator cont
   assert.match(html, /id="strategy-controls"[^>]*><\/div>/);
   assert.doesNotMatch(html, /<select[^>]*id="symbol"|id="(?:shorts|chart-types|modes|history|filters|stroke-mode|alert-rules)"|老笔|4H 原版/);
   assert.match(html, /id="active-symbol-badge"[^>]*aria-controls="sidebar"/);
-  assert.match(html, /id="indicator-controls"[\s\S]*?id="toggle-boll-alerts"[^>]*aria-pressed="true"[\s\S]*?id="panes"/);
+  assert.match(html, /id="indicator-controls"[\s\S]*?id="toggle-boll"[^>]*aria-pressed="true"[\s\S]*?id="panes"/);
   assert.deepEqual([...html.matchAll(/data-tf="([^"]+)"/g)].map(m=>m[1]),['1d','4h','1h','15m','5m']);
   assert.ok(html.indexOf('id="strategy-drawer"') > html.indexOf('id="chart-footer"'));
   assert.ok(src.includes("authenticatedGet('/api/v1/swing-alerts/strategies'"));
@@ -277,7 +278,7 @@ test('strategy selection is data-driven and preserves independent indicator cont
 
 test('strategy controls are drawn dynamically, including a newly registered control and compact more group', () => {
   const src=swingSource('app.js');
-  const excerpt=src.slice(src.indexOf("let controlsSig = ''"),src.indexOf("byId('toggle-boll-alerts').onclick"));
+  const excerpt=src.slice(src.indexOf("let controlsSig = ''"),src.indexOf("function saveIndicators()"));
   const el=(tag,text='')=>({tag,text,dataset:{},attrs:{},children:[],setAttribute(k,v){this.attrs[k]=v;},
     append(...a){this.children.push(...a);},replaceChildren(...a){this.children=a;},hidden:false});
   const nodes=new Map(), env={element:el,chanLayers:{},strategy:'new_adapter',data:null,tip:{},setMore(){}};
@@ -1078,7 +1079,7 @@ test('crosshair reads by timestamp including zero, falls back to latest, and cle
 test('timeframe changes invalidate tile signatures and unsupported intervals stay visible', () => {
   const source=swingSource('app.js');
   const sync=source.slice(source.indexOf('function syncMode()'),source.indexOf('function chooseShort'));
-  const tilesSync=sync.slice(sync.indexOf('for (const [tf,tile]'),sync.indexOf("for (const b of byId('panes')"));
+  const tilesSync=sync.slice(sync.indexOf('for (const [tf,tile]'),sync.indexOf("renderRanges()"));
   const tile = pressed => ({sig:'cached',button:{attrs:{'aria-pressed':pressed,'aria-disabled':'true'},
     getAttribute(k){return this.attrs[k];},setAttribute(k,v){this.attrs[k]=v;}}});
   const first=tile('true'),second=tile('false'),other=tile('false');
@@ -1214,20 +1215,90 @@ test('selected watchlist instrument retains readable ink on its highlighted row'
 test('turning the overlay off removes only indicator markers, including live risk, in both strategies', () => {
   const src=swingSource('app.js'), part=src.slice(src.indexOf('const currentIndicators ='), src.indexOf('function selectedWarning()'));
   const fractal={stage:'fractal',time:1}, band={stage:'band',time:2}, risk={stage:'risk',time:3};
-  const env={quant:false,showBoll:true,live:true,mode:'important',stage:'all',
+  const env={quant:false,preferences:{boll:true,markers:true},live:true,mode:'important',stage:'all',
     data:{boll:{alerts:[band],live:[risk]}},chanLayers:{all:false,points:true},
     currentView:()=>({}),chanMarkers:()=>[fractal],indicatorSelection,
     signalMode:()=>'boll',pendingAlert:()=>null};
-  env.reviewing=()=>env.quant;env.watching=()=>env.showBoll;
+  env.reviewing=()=>env.quant;env.watching=()=>env.preferences.markers;
   const ops=runInNewContext(part+';({visibleAlerts,liveIndicatorAlerts})',env);
   for(const quant of [false,true]){
     env.quant=quant;
     for(const on of [true,false]){
-      env.showBoll=on;
+      env.preferences.markers=on;env.preferences.boll=!on;
       assert.deepEqual(Array.from(ops.visibleAlerts()),[...(!quant?[fractal]:[]),...(on?[band]:[])]);
       assert.deepEqual(Array.from(ops.liveIndicatorAlerts()),on?[risk]:[]);
     }
   }
-  env.showBoll=true;env.live=false;
+  env.preferences.markers=true;env.live=false;
   assert.deepEqual(Array.from(ops.liveIndicatorAlerts()),[]);
+});
+
+test('indicator panel has independent line and marker checkboxes with six exclusive studies', () => {
+  const html=swingSource('index.html'), src=swingSource('app.js');
+  assert.match(html,/id="toggle-ma"[^>]*aria-pressed="false"/);
+  assert.match(html,/id="toggle-boll"[^>]*aria-pressed="true"/);
+  assert.match(html,/id="indicator-toggle"[^>]*aria-expanded="false"/);
+  assert.match(html,/id="indicator-panel"[^>]*hidden/);
+  assert.deepEqual([...html.matchAll(/type="checkbox" data-indicator="([^"]+)"/g)].map(m=>m[1]).sort(),indicatorKeys.slice().sort());
+  assert.deepEqual([...html.matchAll(/name="study-indicator" value="([^"]+)"/g)].map(m=>m[1]),studyKeys);
+  assert.match(src,/event.key==='Escape' && !indicatorPanel.hidden/);
+  assert.match(src,/!indicatorPanel.hidden && !event.target.closest\('\.indicator-wrap'\)/);
+  assert.match(src,/localStorage.setItem\('swing:indicators',JSON.stringify\(preferences\)\)/);
+  assert.match(src,/indicatorCache\.get\(type\)\?\.get\(bar.time\)/);
+  const readout=src.slice(src.indexOf('function readout()'),src.indexOf('function renderStudy('));
+  assert.doesNotMatch(readout,/computeIndicator\(|publishedIndicator\(|indicatorMap\(|bars\.find\(/);
+});
+
+test('indicator preferences migrate old combined switches and recall independent choices', () => {
+  const p=indicatorPreferences(null,'0');
+  assert.equal(p.boll,false);assert.equal(p.markers,false);assert.equal(p.vol,true);assert.equal(p.ma,false);
+  const saved={...p,ma:true,ema:true,boll:true,markers:false,vwap:true,vol:false,pane:'obv',liveAlerts:false};
+  assert.deepEqual(indicatorPreferences(JSON.stringify(saved),'0'),saved);
+  assert.equal(indicatorPreferences('invalid',null).pane,'kdj');
+  assert.equal(indicatorPreferences('{"pane":"invalid"}',null).pane,'kdj');
+  assert.equal(indicatorPreferences(JSON.stringify(saved),'0','?view=bands').markers,true);
+});
+
+test('main indicator render lazily creates and removes series and reuses alert-band results', () => {
+  const src=swingSource('app.js');
+  const part=src.slice(src.indexOf('function indicatorMap('),src.indexOf('let riskSig'));
+  const b={time:1,open:10,high:12,low:9,close:11,volume:6};
+  const calls=[],added=[],removed=[];
+  const env={
+    indicatorCache:new Map(),mainSeries:new Map(),mainDefs:{ma:[['ma5','MA5','#de0']],ema:[['ema12','EMA12','#f00']],boll:[['mid','中轨','#04f']]},
+    preferences:{ma:false,ema:false,boll:false,vol:false},publishedStudies:new Set(),bars:[b],data:{seconds:1,boll:null},
+    computeIndicator(type){calls.push(type);return new Map([[1,type==='ma'?{ma5:10}:type==='ema'?{ema12:11}:{mid:10}]]);},
+    publishedIndicator(){throw new Error('unused study must not calculate');},macdColor:()=>'',volumePoint:v=>({time:v.time,value:v.volume}),
+    chart:{addSeries(type,opts){const series={type,opts,sets:[],updates:[],setData(d){this.sets.push(d)},update(d){this.updates.push(d)},priceScale:()=>({applyOptions(){}})};added.push(series);return series;},removeSeries(series){removed.push(series)}},
+    LineSeries:'line',HistogramSeries:'hist',LineStyle:{Solid:0,Dashed:2},volumes:undefined,
+  };
+  const render=runInNewContext(part+';renderMainIndicators',env);
+  render();assert.deepEqual(calls,[]);assert.equal(added.length,0);
+  env.preferences.ma=true;render(false);
+  assert.deepEqual(calls,['ma']);assert.equal(added.length,1);assert.equal(added[0].sets[0][0].value,10);
+  env.preferences.boll=true;env.data.boll={lines:new Map([[1,{mid:11}]])};render(false);
+  assert.deepEqual(calls,['ma']);assert.equal(added.length,2);assert.equal(added[1].sets[0][0].value,11);
+  assert.equal(added[0].updates.length,1);
+  env.preferences.ma=false;env.preferences.vol=true;render(false);
+  assert.equal(removed[0],added[0]);assert.equal(env.indicatorCache.has('ma'),false);
+  assert.equal(added[2].type,'hist');assert.equal(added[2].sets[0][0].value,6);
+  env.preferences.vol=false;env.preferences.boll=false;render(false);
+  assert.equal(removed.length,3);assert.equal(env.mainSeries.size,0);
+});
+
+test('separate BOLL switches preserve alert baseline and never fetch when toggled',()=>{
+  const src=swingSource('app.js');
+  const part=src.slice(src.indexOf('function setIndicator('),src.indexOf("byId('toggle-ma').onclick"));
+  let computations=0, redraws=0,reports=0;
+  const env={indicatorKeys,preferences:{boll:true,markers:false},indicatorCache:new Map(),
+    data:{closed_through:2,seconds:1,boll:null},bars:[],saveIndicators(){},syncIndicators(){},syncMode(){},
+    bollingerStudy(){computations++;return {lines:new Map(),live:[]}},
+    dismissToast(){},renderMainIndicators(){redraws++;},
+    updateSelection(){},reportState(fresh,reset){assert.equal(fresh,false);assert.equal(reset,true);reports++;},readout(){},positionIndicatorPanel(){}};
+  const change=runInNewContext(part+';setIndicator',env);
+  change('boll',false);assert.equal(computations,0);assert.equal(reports,0);assert.equal(env.preferences.markers,false);
+  change('markers',true);assert.equal(computations,1);assert.equal(reports,1);assert.equal(env.preferences.boll,false);
+  change('markers',false);assert.equal(env.data.boll,null);
+  assert.equal(redraws,3);assert.equal(reports,2);
+  assert.doesNotMatch(part,/fetch\(|refresh\(|\.click\(/);
 });

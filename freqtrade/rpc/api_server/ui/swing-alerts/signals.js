@@ -1,3 +1,4 @@
+import { bollingerAt, validBar } from './indicators.js?v=indicators-120';
 // The source alert never changes. Only this separate follow-up can use later closed bars.
 export function followUp(signal, bars, closedThrough) {
   const index = bars.findIndex(b => b.time === signal.time);
@@ -43,18 +44,6 @@ const EXTREME_LOOKBACK = 24;
 const RANGE_LENGTH = 12;
 const QUIET = 3;
 
-function bandAt(bars, end) {
-  const first = end - BAND_LENGTH + 1;
-  let mid = 0, squared = 0;
-  // Accumulate deviations so even a constant fractional quote has zero width.
-  const base = bars[first].close;
-  for (let j = first; j <= end; j++) mid += bars[j].close - base;
-  mid = base + mid / BAND_LENGTH;
-  for (let j = first; j <= end; j++) squared += (bars[j].close - mid) ** 2;
-  const width = 2 * Math.sqrt(squared / BAND_LENGTH);
-  return { upper: mid + width, mid, lower: mid - width };
-}
-
 function bandLevels(bars, i, previous) {
   let high = -Infinity, low = Infinity, sum = 0;
   for (let j = i - EXTREME_LOOKBACK; j < i; j++) {
@@ -94,15 +83,14 @@ export function bollingerStudy(bars, closedThrough, seconds) {
   for (let i = 0; i < bars.length; i++) {
     const b = bars[i];
     if (b.time > closedThrough) break;
-    const valid = b.volume > 0 && [b.open, b.high, b.low, b.close, b.volume].every(Number.isFinite)
-      && b.low > 0 && b.high >= Math.max(b.open, b.close) && b.low <= Math.min(b.open, b.close);
+    const valid = validBar(b);
     if (!valid || b.time - bars[i - 1]?.time !== seconds) {
       run = 0;
       waiting = null;
       last = { top: -Infinity, bottom: -Infinity };
     }
     if (!valid || ++run < BAND_LENGTH) continue;
-    const band = bandAt(bars, i);
+    const band = bollingerAt(bars, i);
     lines.set(b.time, band);
     if (run <= EXTREME_LOOKBACK) continue;
     const frame = bandLevels(bars, i, lines.get(b.time - seconds));
@@ -454,6 +442,25 @@ export function visibleWindow(bars, span, anchor) {
 export function bollFromQuery(search, stored) {
   const view = new URLSearchParams(search).get('view');
   return ['boll', 'bands', 'alerts'].includes(view) || stored !== '0';
+}
+// One persisted indicator preference; old combined BOLL settings migrate to both
+// independent switches without changing the user's previous visible state.
+export const indicatorKeys = ['ma','ema','boll','vwap','vol','markers'];
+export const studyKeys = ['macd','kdj','rsi','atr','obv','off'];
+export function indicatorPreferences(raw, legacy, search='') {
+  const previous = legacy !== '0';
+  const defaults = {ma:false,ema:false,boll:previous,vwap:false,vol:true,markers:previous,pane:'kdj',liveAlerts:true};
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      for (const key of [...indicatorKeys,'liveAlerts']) if (typeof parsed[key] === 'boolean') defaults[key]=parsed[key];
+      if (studyKeys.includes(parsed.pane)) defaults.pane=parsed.pane;
+    }
+  } catch { /* preference corruption restores visible defaults */ }
+  if (['boll','bands','alerts'].includes(new URLSearchParams(search).get('view'))) {
+    defaults.boll=defaults.markers=true;
+  }
+  return defaults;
 }
 export const sidebarCollapsed = value => value === '1';
 

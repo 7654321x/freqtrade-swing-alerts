@@ -168,6 +168,7 @@ class SwingApiTests(TestCase):
         for path in (
             "app.js",
             "signals.js",
+            "indicators.js",
             "chart.mjs",
             "style.css",
             "frequi.css",

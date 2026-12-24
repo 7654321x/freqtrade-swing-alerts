@@ -4,10 +4,11 @@ import {
   alertOverlay, chanMarkers, chanOverlay, chartLabel, followUp, freshCloses, heading, modeAlerts,
   labelPrice, macdColor, markersAt, markerTime, newChanFractals, pattern,
   divergencePoints, duration, indicatorSelection, keyOf, momentumNote, pollDelay, review,
-  shortSummary, studyPoints, summarize, tone, views, visibleWindow,
+  shortSummary, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, pivotKey, warningOutcome,
-  bollFromQuery, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
-} from './signals.js?v=registry-119';
+  indicatorPreferences, indicatorKeys, studyKeys, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
+} from './signals.js?v=indicators-120';
+import { computeIndicator, publishedIndicator } from './indicators.js?v=indicators-120';
 import { localLogin } from './session.js';
 
 const byId = id => document.getElementById(id);
@@ -103,23 +104,20 @@ const resizeObserver = new ResizeObserver(() => {
 resizeObserver.observe(chartStage);
 resizeObserver.observe(chartHost);
 resizeFrame = requestAnimationFrame(layoutChart);
-const bandSeries = [
-  ['upper', '上轨', '#bf516b'], ['mid', '中轨', '#506eab'], ['lower', '下轨', '#078975'],
-].map(([key, label, color]) => ({
-  key, label, color, series: chart.addSeries(LineSeries, {
-    color: color + 'bb', lineWidth: 1.25, lineStyle: key === 'mid' ? LineStyle.Dashed : LineStyle.Solid,
-    priceLineVisible: false, lastValueVisible: false, crosshairMarkerRadius: 2,
-  }),
-}));
+const mainDefs = {
+  ma:[['ma5','MA5','#d97706'],['ma20','MA20','#2563eb'],['ma60','MA60','#9333ea'],['ma200','MA200','#334155']],
+  ema:[['ema12','EMA12','#827219'],['ema26','EMA26','#0084a0'],['ema50','EMA50','#ab567c'],['ema200','EMA200','#677d52']],
+  boll:[['upper','上轨','#bf516b'],['mid','中轨','#506eab'],['lower','下轨','#078975']],
+  vwap:[['vwap','VWAP','#9b691a']],
+};
+const mainSeries = new Map();
+const indicatorCache = new Map();
 const candles = chart.addSeries(CandlestickSeries, {
   upColor: up, downColor: down, wickUpColor: up, wickDownColor: down, borderVisible: false,
   priceFormat: { type: 'custom', formatter: price, minMove: 0.01 },
 });
-const volumes = chart.addSeries(HistogramSeries, {
-  priceScaleId: 'volume', priceFormat: { type: 'volume' }, priceLineVisible: false,
-  lastValueVisible: false,
-});
-volumes.priceScale().applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } });
+let volumes;
+const volumePoint = b => ({time:b.time,value:b.volume,color:b.close>=b.open?up+'88':down+'88'});
 let badgeBounds = [];
 const draw = alertOverlay(chart, candles, price, stamp, () => badgeBounds, (ctx, size) => {
   hits = drawRegistryOverlay(ctx, data?.strategy,
@@ -158,12 +156,13 @@ const drawChan = chanOverlay(chart, candles, price, rows => {
   if (badges.early) badgeLayer.append(makeBadge(badges.early));
 });
 const strategySelect = byId('strategy-select');
-let strategyCatalog = [], strategy = null, storedStrategy, storedBoll;
+let strategyCatalog = [], strategy = null, storedStrategy, storedBoll, storedIndicators;
 try {
   storedBoll = localStorage.getItem('swing:boll-overlay');
+  storedIndicators = localStorage.getItem('swing:indicators');
   storedStrategy = localStorage.getItem('swing:strategy');
 } catch { /* session only */ }
-let showBoll = bollFromQuery(location.search, storedBoll);
+const preferences = indicatorPreferences(storedIndicators, storedBoll, location.search);
 const strategyMeta = () => strategyCatalog.find(s => s.id === strategy);
 const inspector = byId('inspector');
 let chanLayers = {};
@@ -176,7 +175,7 @@ tip.hidden = true;
 byId('chart').append(tip);
 const currentView = () => chartView(data, reviewing() ? 'quant' : 'focus', chanLayers.all);
 const chanSeen = new Map();
-let pane = 'kdj';
+let pane = preferences.pane;
 const guideOptions = {
   color: '#6639a5', lineWidth: 2, lineStyle: LineStyle.Dashed, pointMarkersVisible: true,
   pointMarkersRadius: 3, priceLineVisible: false, lastValueVisible: false,
@@ -191,25 +190,22 @@ let timeframe = '4h';
 let span = views[timeframe][1][0];
 let rangeAnchor;
 let stage = 'all';
-let warnLive = true;
-
-const watching = () => showBoll && warnLive;
+const watching = () => preferences.markers && preferences.liveAlerts;
 // Only actual notices from this market in this open viewer. Never infer a
 // historical intrabar time from a completed candle.
 const observed = new Map();
 let activePane = 'off';
 let studies = [];
 let readings = new Map();
-let macdReadings = new Map();
-const indicators = [
-  ['K', '#1569b0'], ['D', '#b65c08'], ['J', '#8547ba'], ['RSI', '#007c66'],
-];
-const macdIndicators = [['DIF', '#1569b0'], ['DEA', '#c2610d'], ['柱', null]];
+// Published studies retain the exact closed-candle values included with the existing
+// response. New studies are pure functions of the loaded bars; no second request.
+const publishedStudies = new Set(['macd','kdj','rsi']);
 const layouts = {
-  kdj: { indexes: [0, 1, 2], levels: [20, 80] },
-  rsi: { indexes: [3], levels: [30, 50, 70] },
-  // Add columns first so both lines stay visible over the histogram.
-  macd: { indexes: [2, 0, 1], levels: [0] },
+  kdj:{series:[['k','K','#1569b0'],['d','D','#b65c08'],['j','J','#8547ba']],levels:[20,80]},
+  rsi:{series:[['rsi','RSI','#007c66']],levels:[30,50,70]},
+  macd:{series:[['hist','柱',null],['dif','DIF','#1569b0'],['dea','DEA','#c2610d']],levels:[0]},
+  atr:{series:[['atr','ATR14','#b16b21']],levels:[]},
+  obv:{series:[['obv','OBV','#1569b0'],['obvMa20','OBV-MA20','#b65c08']],levels:[]},
 };
 let selected;
 let currentRequest;
@@ -388,17 +384,60 @@ function error(message = '') {
   byId('error').hidden = !message;
 }
 
-function renderBands() {
-  for (const { key, series } of bandSeries) {
-    series.setData(showBoll && data ? Array.from(data.boll.lines,
-      ([time, row]) => ({ time, value: row[key] })) : []);
+// Only render paths populate the cache. The crosshair never calculates indicators.
+function indicatorMap(type) {
+  if (!indicatorCache.has(type)) {
+    const map = !data || !bars.length ? new Map() :
+      type==='boll' && data.boll ? data.boll.lines : publishedStudies.has(type) ?
+        publishedIndicator(type,data) : computeIndicator(type,bars,data.seconds);
+    indicatorCache.set(type,map);
   }
+  return indicatorCache.get(type);
+}
+function indicatorRows(map,key,histogram=false) {
+  return Array.from(map,([time,row])=>({time,value:row[key],
+    ...(histogram&&Number.isFinite(row[key])?{color:macdColor(row[key])+'b0'}:{})}))
+    .filter(p=>Number.isFinite(p.value));
+}
+function syncSeries(item,map,replace) {
+  const time=bars.at(-1)?.time, value=map.get(time)?.[item.key];
+  if (!replace && item.ready && Number.isFinite(value)) {
+    item.series.update({time,value,...(item.histogram?{color:macdColor(value)+'b0'}:{})});
+  } else if (replace || !item.ready || (item.lastTime===time && !Number.isFinite(value))) {
+    item.series.setData(indicatorRows(map,item.key,item.histogram));item.ready=true;
+  }
+  item.lastTime=Number.isFinite(value)?time:null;
+}
+function renderMainIndicators(replace=true) {
+  for (const [type,defs] of Object.entries(mainDefs)) {
+    if (!preferences[type]) {
+      for (const item of mainSeries.get(type) ?? []) chart.removeSeries(item.series);
+      mainSeries.delete(type);indicatorCache.delete(type);continue;
+    }
+    if (!mainSeries.has(type)) {
+      mainSeries.set(type,defs.map(([key,label,color])=>({key,label,color,series:chart.addSeries(LineSeries,{
+        color,lineWidth:1.5,lineStyle:type==='boll'&&key==='mid'?LineStyle.Dashed:LineStyle.Solid,
+        priceLineVisible:false,lastValueVisible:false,crosshairMarkerRadius:2,
+      })})));
+    }
+    const map=indicatorMap(type);
+    for (const item of mainSeries.get(type)) syncSeries(item,map,replace);
+  }
+  if (preferences.vol) {
+    if (!volumes) {
+      volumes=chart.addSeries(HistogramSeries,{priceScaleId:'volume',priceFormat:{type:'volume'},
+        priceLineVisible:false,lastValueVisible:false});
+      volumes.priceScale().applyOptions({scaleMargins:{top:0.86,bottom:0}});
+      volumes.setData(bars.map(volumePoint));
+    } else if (replace) volumes.setData(bars.map(volumePoint));
+    else if (bars.length) volumes.update(volumePoint(bars.at(-1)));
+  } else if (volumes) { chart.removeSeries(volumes);volumes=undefined; }
 }
 
 let riskSig = '';
 function renderRisk() {
   const node = byId('risk-levels');
-  const bollMode = showBoll;
+  const bollMode = preferences.markers;
   node.hidden = byId('risk-switch').hidden = !bollMode;
   if (!bollMode) return;
   const levels = data?.boll?.levels;
@@ -443,107 +482,93 @@ function renderRisk() {
 }
 
 let readoutSig = '';
+const chartValue = v => Math.abs(v)>=1 ? price(v) : quoteText(v);
 function readout() {
   const bar = (hover != null ? barsByTime.get(hover) : null) ?? bars.at(-1);
-  if (!bar) return;
-  const band = data.boll.lines.get(bar.time);
+  if (!bar || !data) return;
+  const open=bar.time===data.closed_through;
   const pieces = [
-    stamp(bar.time) + (bar.time === data.closed_through ? ' · 未收盘' : ' · 开盘'),
-    '开 ' + price(bar.open), '高 ' + price(bar.high), '低 ' + price(bar.low),
-    '收 ' + price(bar.close),
+    stamp(bar.time)+(open?' · 未收盘':' · 开盘'),
+    '开 '+price(bar.open),'高 '+price(bar.high),'低 '+price(bar.low),'收 '+price(bar.close),
   ];
-  pieces.push('量 ' + volume.format(bar.volume));
-  const bands = band ? bandSeries.map(({ key, label, color }) => ({
-    key, color, text: label + ' ' + price(band[key]),
-  })) : null;
-  const bandTag = band ? (bar.time === data.closed_through ? '实时' : '收盘') : '需连续 20 根行情';
-  const study = activePane !== 'off';
-  let labels = [], note = '';
+  if (preferences.vol) pieces.push('量 '+volume.format(bar.volume));
+  const groups=[];
+  for (const [type,defs] of Object.entries(mainDefs)) {
+    if (!preferences[type]) continue;
+    const value=indicatorCache.get(type)?.get(bar.time);
+    const labels=defs.map(([key,label,color])=>({
+      color,text:(type==='vwap'&&data.seconds===86400?'VWAP20':label)+' '+
+        (Number.isFinite(value?.[key])?chartValue(value[key]):'—'),
+    }));
+    groups.push({type,labels,tag:open?'实时':'收盘'});
+  }
+  const study=activePane!=='off';
+  let labels=[],note='';
   if (study) {
-    const macd = activePane === 'macd';
-    const time = Math.min(bar.time, data.closed_through - data.seconds);
-    const values = (macd ? macdReadings : readings).get(time);
-    if (!values) {
-      note = !macd ? '当前 K 线的连续数据不足' :
-        Array.isArray(data.macd) ? 'MACD 需要 34 根连续的已收盘 K 线' : '当前行情服务未提供 MACD 数据';
-    } else {
-      labels = (macd ? macdIndicators : indicators).flatMap(([name, color], i) => {
-        if (!layouts[activePane].indexes.includes(i)) return [];
-        return [{ text: name + ' ' + values[i].toFixed(macd ? 4 : 1),
-          color: color ?? macdColor(values[i]) }];
-      });
-      if (macd) labels.unshift({ text: '12 / 26 / 9', color: null });
-      labels.push({ text: stamp(time + data.seconds) + ' 收盘', color: null });
+    const published=publishedStudies.has(activePane);
+    const time=published?Math.min(bar.time,data.closed_through-data.seconds):bar.time;
+    const values=indicatorCache.get(activePane)?.get(time);
+    const format=v=>activePane==='macd'?v.toFixed(4):
+      ['kdj','rsi'].includes(activePane)?v.toFixed(1):chartValue(v);
+    labels=layouts[activePane].series.filter(([key])=>Number.isFinite(values?.[key])).map(([key,label,color])=>({
+      text:label+' '+format(values[key]),color:color??macdColor(values[key]),
+    }));
+    if (!labels.length) note='连续数据不足 · '+activePane.toUpperCase();
+    else {
+      if (activePane==='macd') labels.unshift({text:'12 / 26 / 9',color:null});
+      labels.push({text:published?stamp(time+data.seconds)+' 收盘':
+        stamp(time)+(open?' 未收盘 · 实时':' 开盘'),color:null});
     }
   }
-  const sig = JSON.stringify([bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume,
-    bar.time === data.closed_through, showBoll, bands, bandTag, labels, note, study]);
-  if (sig === readoutSig) return;
-  readoutSig = sig;
-  byId('readout').replaceChildren(...pieces.map(t => element('span', t)));
-  const valuesNode = byId('band-values');
-  valuesNode.hidden = !showBoll;
-  if (bands) {
-    valuesNode.replaceChildren(...bands.map(({ key, color, text }) => {
-      const node = element('b', text, key);
-      node.style.color = color;
-      return node;
-    }), element('span', bandTag));
-  } else valuesNode.textContent = bandTag;
-  const studyNode = byId('values');
-  if (!study) {
-    studyNode.replaceChildren();
-    return;
-  }
-  if (note) {
-    studyNode.textContent = note;
-    return;
-  }
-  studyNode.replaceChildren(...labels.map(({ text, color }) => {
-    const node = element('b', text);
-    if (color) node.style.color = color;
-    return node;
+  const sig=JSON.stringify([pieces,groups,labels,note,study]);
+  if (sig===readoutSig) return;
+  readoutSig=sig;
+  byId('readout').replaceChildren(...pieces.map(t=>element('span',t)));
+  const valuesNode=byId('indicator-values');
+  valuesNode.hidden=!groups.length;
+  valuesNode.replaceChildren(...groups.map(({type,labels,tag})=>{
+    const row=element('div','','indicator-readout');row.dataset.indicator=type;
+    for (const {color,text} of labels) {const n=element('b',text);n.style.color=color;row.append(n);}
+    row.append(element('span',tag));return row;
+  }));
+  const studyNode=byId('values');
+  if (!study) {studyNode.replaceChildren();return;}
+  if (note) {studyNode.textContent=note;return;}
+  studyNode.replaceChildren(...labels.map(({text,color})=>{
+    const node=element('b',text);if(color)node.style.color=color;return node;
   }));
 }
-
-function renderStudy() {
-  const next = pane;
-  const macd = next === 'macd';
-  if (next !== activePane) {
+function renderStudy(replace=true) {
+  const next=pane, macd=next==='macd', previous=activePane;
+  if (next!==activePane) {
     if (kGuide) chart.removeSeries(kGuide);
-    kGuide = undefined;
-    for (const { series } of studies) chart.removeSeries(series);
-    studies = [];
-    activePane = next;
-    if (next !== 'off') {
-      const { indexes, levels } = layouts[next];
-      studies = indexes.map(i => {
-        const histogram = macd && i === 2;
-        const options = {
-          priceLineVisible: false, lastValueVisible: false,
-          priceFormat: { type: 'price', precision: macd ? 4 : 1, minMove: macd ? 0.0001 : 0.1 },
-        };
-        const series = histogram ? chart.addSeries(HistogramSeries, { ...options, base: 0 }, 1) :
-          chart.addSeries(LineSeries, {
-            ...options, color: (macd ? macdIndicators : indicators)[i][1],
-            lineWidth: 1.5, crosshairMarkerRadius: 3,
-          }, 1);
-        return { i, series, histogram };
+    kGuide=undefined;
+    for (const {series} of studies) chart.removeSeries(series);
+    studies=[];
+    indicatorCache.delete(previous);
+    activePane=next;
+    if (next!=='off') {
+      const {series:defs,levels}=layouts[next];
+      studies=defs.map(([key,label,color])=>{
+        const histogram=macd&&key==='hist', precision=macd?4:next==='obv'?2:next==='atr'?4:1;
+        const options={priceLineVisible:false,lastValueVisible:false,
+          priceFormat:next==='obv'?{type:'volume'}:{type:'price',precision,minMove:10**(-precision)}};
+        const series=histogram?chart.addSeries(HistogramSeries,{...options,base:0},1):
+          chart.addSeries(LineSeries,{...options,color,lineWidth:1.5,crosshairMarkerRadius:3},1);
+        return {key,series,histogram};
       });
-      if (next === 'kdj') kGuide = chart.addSeries(LineSeries, { ...guideOptions }, 1);
-      chart.panes()[0].setStretchFactor(macd ? 7 : 3);
-      chart.panes()[1].setStretchFactor(macd ? 3 : 1);
-      studies[0].series.priceScale().applyOptions({ scaleMargins: { top: 0.1, bottom: 0.1 } });
-      for (const level of levels) {
-        studies[0].series.createPriceLine({
-          price: level, color: macd ? '#8596a2' : '#b4c4cf',
-          lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false,
-        });
-      }
+      if (next==='kdj') kGuide=chart.addSeries(LineSeries,{...guideOptions},1);
+      chart.panes()[0].setStretchFactor(macd?7:3);
+      chart.panes()[1].setStretchFactor(macd?3:1);
+      studies[0].series.priceScale().applyOptions({scaleMargins:{top:0.1,bottom:0.1}});
+      for (const level of levels) studies[0].series.createPriceLine({
+        price:level,color:macd?'#8596a2':'#b4c4cf',lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:false});
     }
+    replace=true;
   }
-  for (const { i, series, histogram } of studies) {
-    series.setData(studyPoints(macd ? macdReadings : readings, i, histogram));
+  if (next!=='off') {
+    const map=indicatorMap(next);
+    for (const item of studies) syncSeries(item,map,replace);
   }
   drawDivergence();
   readout();
@@ -552,7 +577,7 @@ function renderStudy() {
 }
 
 function drawDivergence() {
-  const show = showBoll && readings.has(selected?.comparison?.time);
+  const show = preferences.markers && readings.has(selected?.comparison?.time);
   const guide = divergencePoints(show ? selected : null);
   priceGuide.setData(guide.price);
   kGuide?.setData(guide.k);
@@ -591,13 +616,13 @@ function renderRanges() {
   }
 }
 
-const currentIndicators = () => indicatorSelection(data, 'boll', stage, showBoll);
+const currentIndicators = () => indicatorSelection(data, 'boll', stage, preferences.markers);
 function visibleAlerts(markers = currentIndicators().markers) {
   const strategyMarkers = reviewing() ? [] : chanMarkers(currentView(), chanLayers.all, 'all', chanLayers.points);
   return strategyMarkers.concat(markers);
 }
 function liveIndicatorAlerts() {
-  if (!showBoll || !live || !data) return [];
+  if (!preferences.markers || !live || !data) return [];
   const risks = watching() && ['all', 'risk'].includes(stage) ? data.boll.live : [];
   return risks;
 }
@@ -639,7 +664,7 @@ function drawAlerts() {
 
 function reportState(fresh = false, reset = false) {
   if (!embedded || !live) return;
-  if (!showBoll) {
+  if (!preferences.markers) {
     tellHost('state', { text: data.symbol.slice(0, -4) + ' ' + timeframe + ' · 预警已关', state: '', reset });
     return;
   }
@@ -661,7 +686,7 @@ function updateSummary(alerts) {
       geom.fractals.length + ' 个分型 · ' + geom.strokes.length + ' 笔 · ' + geom.zones.length + ' 个笔中枢' :
       '请重启本地看板以加载缠论数据');
   setText(byId('chan-note'), !geom ? '' : chanLayers.all ? '全部分型' : '精选 A 级买卖点');
-  if (!showBoll) {
+  if (!preferences.markers) {
     byId('stats').hidden = byId('quality').hidden = true;
     setText(byId('closed'), stamp(data.closed_through) + ' 收盘 · 预警已关');
     return;
@@ -943,16 +968,21 @@ function updateSelection(reset = false) {
 
 function display(result) {
   const first = !data;
+  const previousBars=bars;
   bars = result.candles.map(([time, open, high, low, close, volume]) =>
     ({ time, open, high, low, close, volume }));
   barsByTime = new Map(bars.map(b => [b.time, b]));
-  result.boll = bollingerStudy(bars, result.closed_through, result.seconds);
-  const closes = showBoll ? freshCloses(data, result, 'boll') : [];
+  result.boll = preferences.markers ? bollingerStudy(bars, result.closed_through, result.seconds) : null;
+  const closes = preferences.markers ? freshCloses(data, result, 'boll') : [];
   const risks = watching() && live ? freshBandRisks(data, result, observed) : [];
   for (const [key, notice] of observed) if (notice.at < bars[0].time) observed.delete(key);
   for (const risk of risks) observed.set(pivotKey(risk), { at: result.as_of, price: risk.price });
   live = true;
-  const changed = first || result.closed_through !== data.closed_through ||
+  const historyChanged=bars.length!==previousBars.length||bars.some((b,i)=>{
+    if(i===bars.length-1)return false;const p=previousBars[i];
+    return b.time!==p.time||b.open!==p.open||b.high!==p.high||b.low!==p.low||b.close!==p.close||b.volume!==p.volume;
+  });
+  const changed = first || historyChanged || result.closed_through !== data.closed_through ||
     result.lower_missing !== data.lower_missing;
   const followChan = !reviewing() && changed && keyOf(selected) === keyOf(newestMarker(visibleAlerts()));
   if (!reviewing() && changed) {
@@ -966,6 +996,9 @@ function display(result) {
   const researchChanged = !changed && JSON.stringify(result.research) !== JSON.stringify(data.research);
   const strategyChanged = !changed && JSON.stringify(result.strategy) !== JSON.stringify(data.strategy);
   data = result;
+  indicatorCache.clear();
+  // These original signal-evidence values are not the indicator rendering cache.
+  if (changed) readings = new Map(data.oscillators.map(([time,...values])=>[time,values]));
   renderStrategyControls(data.strategy.controls);
   const bot = data.paper_bot;
   setText(byId('source'), bot ?
@@ -973,26 +1006,19 @@ function display(result) {
     '币安永续 · ' + timeframe);
   const last = bars.at(-1);
   setText(byId('next'), '下次收盘 ' + stamp(data.closed_through + data.seconds));
-  const vol = b => ({ time: b.time, value: b.volume, color: b.close >= b.open ? up + '88' : down + '88' });
   if (changed) {
     renderRanges();
     renderLab();
     candles.setData(bars);
-    volumes.setData(bars.map(vol));
-    renderBands();
-    readings = new Map(data.oscillators.map(([time, ...values]) => [time, values]));
-    macdReadings = new Map((data.macd ?? []).map(([time, ...values]) => [time, values]));
+    renderMainIndicators();
     renderStudy();
     updateSelection(first || followChan || !!closes.length);
     if (first) range(locateShort ? selected?.time : undefined);
     locateShort = false;
   } else {
     candles.update(last);
-    volumes.update(vol(last));
-    const band = data.boll.lines.get(last.time);
-    if (showBoll && band) {
-      for (const { key, series } of bandSeries) series.update({ time: last.time, value: band[key] });
-    }
+    renderMainIndicators(false);
+    renderStudy(false);
     if (researchChanged) renderLab();
     if (researchChanged || strategyChanged) updateSelection();
     else drawAlerts();
@@ -1037,10 +1063,11 @@ function notify(signals) {
   }
 }
 
-byId('toast').querySelector('button').onclick = () => {
+function dismissToast() {
   byId('toast').hidden = true;
   document.title = '多周期顶底预警 · Freqtrade';
-};
+}
+byId('toast').querySelector('button').onclick = dismissToast;
 byId('sound').onclick = async event => {
   const btn = event.currentTarget;
   try {
@@ -1181,10 +1208,22 @@ function switches(id, select) {
   };
 }
 switches('lab-switch', item => { labVariant = item.variant; renderLab(); });
-switches('panes', item => {
-  pane = item.pane;
-  renderStudy();
-});
+switches('panes', item => selectStudy(item.pane));
+const indicatorToggle=byId('indicator-toggle'), indicatorPanel=byId('indicator-panel');
+function positionIndicatorPanel() {
+  if (indicatorPanel.hidden) return;
+  const rect=indicatorToggle.getBoundingClientRect(), width=indicatorPanel.offsetWidth;
+  indicatorPanel.style.top=Math.round(rect.bottom+6)+'px';
+  indicatorPanel.style.left=Math.round(Math.max(8,Math.min(rect.right-width,innerWidth-width-8)))+'px';
+}
+function setIndicatorPanel(open) {
+  indicatorPanel.hidden=!open;
+  indicatorToggle.setAttribute('aria-expanded',String(open));
+  if (open) positionIndicatorPanel();
+}
+indicatorToggle.onclick=()=>setIndicatorPanel(indicatorPanel.hidden);
+window.addEventListener('resize',positionIndicatorPanel);
+
 function setMore(open) {
   const panel = byId('more-panel'), toggle = byId('more-toggle');
   if (!panel || !toggle) return;
@@ -1192,9 +1231,13 @@ function setMore(open) {
   toggle.setAttribute('aria-expanded', String(open));
 }
 document.addEventListener('click', event => {
+  if (!indicatorPanel.hidden && !event.target.closest('.indicator-wrap')) setIndicatorPanel(false);
   if (byId('more-panel') && !byId('more-panel').hidden && !event.target.closest('.more-wrap')) setMore(false);
 });
 document.addEventListener('keydown', event => {
+  if (event.key==='Escape' && !indicatorPanel.hidden) {
+    event.preventDefault();setIndicatorPanel(false);indicatorToggle.focus();return;
+  }
   if (event.key === 'Escape' && byId('chart-details').open) {
     event.preventDefault();
     byId('chart-details').open = false;
@@ -1322,30 +1365,55 @@ function syncLayerLegend() {
   for (const [id,layer] of [['advance-key','advance'],['leg-key','strokes'],['zone-key','zones'],['confirm-key','confirm']])
     byId(id).hidden=!chanLayers[layer];
 }
-byId('toggle-boll-alerts').onclick = () => {
-  showBoll = !showBoll;
-  try { localStorage.setItem('swing:boll-overlay', showBoll ? '1' : '0'); } catch { /* session only */ }
-  // Retire legacy explicit overlay links once the user makes their own choice.
-  const url = new URL(location.href);
-  if (['boll', 'bands', 'alerts'].includes(url.searchParams.get('view'))) {
+function saveIndicators() {
+  try { localStorage.setItem('swing:indicators',JSON.stringify(preferences)); } catch { /* session only */ }
+  const url=new URL(location.href);
+  if (['boll','bands','alerts'].includes(url.searchParams.get('view'))) {
     url.searchParams.delete('view');
-    if (strategy) url.searchParams.set('strategy', strategy);
-    window.history.replaceState(null, '', url);
+    if (strategy) url.searchParams.set('strategy',strategy);
+    window.history.replaceState(null,'',url);
   }
-  byId('toast').querySelector('button').click();
-  syncMode();
-  renderBands();
-  readout();
-  updateSelection();
-  reportState(false, true);
-};
-byId('risk-switch').onclick = () => {
-  warnLive = !warnLive;
-  byId('risk-switch').setAttribute('aria-pressed', String(warnLive));
-  byId('risk-switch').textContent = warnLive ? '盘中预警开' : '盘中预警关';
-  byId('toast').querySelector('button').click();
-  drawAlerts();
-  reportState(false, true);
+}
+function syncIndicators() {
+  byId('toggle-ma').setAttribute('aria-pressed',String(preferences.ma));
+  byId('toggle-boll').setAttribute('aria-pressed',String(preferences.boll));
+  for (const input of indicatorPanel.querySelectorAll('[data-indicator]')) input.checked=preferences[input.dataset.indicator];
+  for (const input of indicatorPanel.querySelectorAll('[name="study-indicator"]')) input.checked=input.value===pane;
+  for (const button of byId('panes').querySelectorAll('button')) button.setAttribute('aria-pressed',String(button.dataset.pane===pane));
+  byId('risk-switch').setAttribute('aria-pressed',String(preferences.liveAlerts));
+  byId('risk-switch').textContent=preferences.liveAlerts?'盘中预警开':'盘中预警关';
+}
+function selectStudy(next) {
+  if (!studyKeys.includes(next) || pane===next) return;
+  pane=preferences.pane=next;
+  saveIndicators();syncIndicators();renderStudy();
+}
+function setIndicator(key,on) {
+  if (!indicatorKeys.includes(key) || preferences[key]===on) return;
+  preferences[key]=on;
+  saveIndicators();syncIndicators();
+  if (key==='markers') {
+    // Rebuild a baseline from the last received snapshot only; never notify
+    // about observations that happened while markers and alerts were disabled.
+    if (data) data.boll=on?bollingerStudy(bars,data.closed_through,data.seconds):null;
+    indicatorCache.delete('boll');
+    dismissToast();
+    syncMode();renderMainIndicators(false);updateSelection();reportState(false,true);
+  } else renderMainIndicators(false);
+  readout();positionIndicatorPanel();
+}
+byId('toggle-ma').onclick=()=>setIndicator('ma',!preferences.ma);
+byId('toggle-boll').onclick=()=>setIndicator('boll',!preferences.boll);
+indicatorPanel.addEventListener('change',event=>{
+  const input=event.target;
+  if (input.dataset.indicator) setIndicator(input.dataset.indicator,input.checked);
+  else if (input.name==='study-indicator'&&input.checked) selectStudy(input.value);
+});
+byId('risk-switch').onclick=()=>{
+  preferences.liveAlerts=!preferences.liveAlerts;
+  saveIndicators();syncIndicators();
+  dismissToast();
+  drawAlerts();reportState(false,true);
 };
  byId('stages').onchange = event => {
   stage = event.currentTarget.value;
@@ -1355,11 +1423,11 @@ byId('risk-switch').onclick = () => {
 function syncMode() {
   for (const id of ['chan-key','chan-summary']) byId(id).hidden=!structureView();
   syncLayerLegend();
-  byId('toggle-boll-alerts').setAttribute('aria-pressed',String(showBoll));
-  byId('lab').hidden=byId('alert-options').hidden=!showBoll;
-  if (!showBoll) byId('alert-options').open=false;
+  syncIndicators();
+  byId('lab').hidden=byId('alert-options').hidden=!preferences.markers;
+  if (!preferences.markers) byId('alert-options').open=false;
   byId('chart').setAttribute('aria-label',(strategyMeta()?.name ?? 'K线')+' · 点击标记查看详情');
-  byId('risk-switch').hidden=byId('risk-levels').hidden=!showBoll;
+  byId('risk-switch').hidden=byId('risk-levels').hidden=!preferences.markers;
   for (const [tf,tile] of shortTiles) {
     const pressed=String(tf===timeframe), disabled=String(!supportsTimeframe(tf));
     if (tile.button.getAttribute('aria-disabled')!==disabled) { tile.button.setAttribute('aria-disabled',disabled);tile.sig=''; }
@@ -1367,7 +1435,6 @@ function syncMode() {
       tile.button.setAttribute('aria-pressed',pressed);tile.sig='';
     }
   }
-  for (const b of byId('panes').querySelectorAll('button')) b.setAttribute('aria-pressed',String(b.dataset.pane===pane));
   renderRanges();
   byId('stages').value=stage;
 }
@@ -1563,21 +1630,21 @@ function changeMarket(locate = false) {
   drawChan(null, chanLayers);
   setText(byId('chan-count'), '');
   setText(byId('chan-note'), '');
-  byId('band-values').replaceChildren();
-  renderBands();
+  byId('indicator-values').replaceChildren();
+  byId('indicator-values').hidden=true;
   renderRisk();
   byId('evidence').hidden = true;
   renderLab();
   bars = [];
   barsByTime.clear();
   readings.clear();
-  macdReadings.clear();
+  indicatorCache.clear();
   byId('values').replaceChildren();
   renderStudy();
+  renderMainIndicators();
   draw([], [], null);
   candles.setData([]);
-  volumes.setData([]);
-  byId('toast').querySelector('button').click();
+  dismissToast();
   for (const id of ['closed', 'next', 'readout', 'trade-history', 'follow', 'explanation',
     'source', 'momentum', 'divergence']) {
     byId(id).replaceChildren();

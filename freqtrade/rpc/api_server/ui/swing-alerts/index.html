@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>多周期顶底预警 · Freqtrade</title>
-  <link rel="stylesheet" href="/swing-alerts/style.css?v=registry-119">
-  <script type="module" src="/swing-alerts/app.js?v=registry-119"></script>
+  <link rel="stylesheet" href="/swing-alerts/style.css?v=indicators-120">
+  <script type="module" src="/swing-alerts/app.js?v=indicators-120"></script>
 </head>
 <body>
   <header class="topbar">
@@ -44,7 +44,29 @@
         <div class="chart-toolbar" id="chart-toolbar">
           <div class="tool-left" id="strategy-controls" role="group" aria-label="策略图层"></div>
           <div class="tool-right" id="indicator-controls">
-            <button id="toggle-boll-alerts" type="button" aria-pressed="true" title="叠加或移除布林三轨、顶底标记和盘中预警">布林预警</button>
+            <button id="toggle-ma" class="indicator-quick" type="button" aria-pressed="false" title="主图 MA 5/20/60/200">MA</button>
+            <button id="toggle-boll" class="indicator-quick" type="button" aria-pressed="true" title="主图布林三轨（不影响顶底标记与提醒）">BOLL</button>
+            <div class="indicator-wrap">
+              <button id="indicator-toggle" type="button" aria-expanded="false" aria-controls="indicator-panel" title="管理主图和副图指标">指标 ▾</button>
+              <div id="indicator-panel" role="group" aria-label="指标设置" hidden>
+                <fieldset><legend>主图叠加</legend>
+                  <label><input type="checkbox" data-indicator="ma"> MA (5/20/60/200)</label>
+                  <label><input type="checkbox" data-indicator="ema"> EMA (12/26/50/200)</label>
+                  <label><input type="checkbox" data-indicator="boll"> BOLL (20, 2)</label>
+                  <label class="indicator-child"><input type="checkbox" data-indicator="markers"> 布林顶底标记</label>
+                  <label><input type="checkbox" data-indicator="vwap"> VWAP</label>
+                  <label><input type="checkbox" data-indicator="vol"> 成交量 (VOL)</label>
+                </fieldset>
+                <fieldset><legend>副图指标</legend>
+                  <label><input type="radio" name="study-indicator" value="macd"> MACD</label>
+                  <label><input type="radio" name="study-indicator" value="kdj"> KDJ</label>
+                  <label><input type="radio" name="study-indicator" value="rsi"> RSI</label>
+                  <label><input type="radio" name="study-indicator" value="atr"> ATR (14)</label>
+                  <label><input type="radio" name="study-indicator" value="obv"> OBV</label>
+                  <label><input type="radio" name="study-indicator" value="off"> 关闭副图</label>
+                </fieldset>
+              </div>
+            </div>
             <div id="panes" class="switches" role="group" aria-label="选择动能副图">
               <button data-pane="macd" aria-pressed="false" title="MACD（12、26、9）· 蓝线 DIF，橙线 DEA，柱高为 DIF 减 DEA">MACD</button>
               <button data-pane="kdj" aria-pressed="true">KDJ</button>
@@ -104,12 +126,12 @@
             <p><b>顶空研究</b>　环境取触发时最近 64 根已收盘行情。20 根均线比 6 根前抬高超过 0.5 倍 ATR（14）且收盘在均线上方，记作上涨中。下跌中相反，其他情况记作震荡。跳过上涨中的对照也跳过历史不足的信号。样本外方向误差和校准均通过验证后，才允许对验证期之后的新信号显示模型估计。历史下跌次数和交易胜率分别统计。</p>
             <p><b>顶部报价</b>　报价旁显示交易所 24 小时涨跌幅，跟随所选合约，不随 K 线周期重算。图上的顶和底记录当时的局部高低点，以后出现更高价或更低价也不改名、不变灰。顶底不保证反转。</p>
             <p>顶旁是高点价格，底旁是低点价格，涨跌趋势旁是确认时的收盘价。横轴为开盘时间，确认记录显示收盘时间。点击图上标记可查高低点的原始时间和确认收盘价。</p>
-            <p><b>布林顶底（默认）</b>　主图按最近 20 根收盘价的均值加减 2 倍总体标准差画线，未收盘时随报价更新。关闭布林预警会一起隐藏三轨、预警标记并暂停该指标的提醒，不改变所选策略。</p>
+            <p><b>布林顶底（默认）</b>　主图按最近 20 根收盘价的均值加减 2 倍总体标准差画线，未收盘时随报价更新。BOLL 三轨可独立开关。关闭「布林顶底标记」仅隐藏预警标记并暂停提醒，不影响 BOLL 三轨、其他指标或所选策略。</p>
             <p><b>盘中预警</b>　本根开盘时确定上下预警位。价格须突破前 24 根高点或低点、触及上一根布林外轨、离本根开盘至少 0.5 倍均幅，且本根振幅达到前 12 根平均振幅的 1.5 倍。首次触发显示空心菱形。连续触发同一侧时，等 3 根未达到条件才重新提醒。盘中触及后仍可能沿轨运行。</p>
             <p><b>预警回放</b>　数字是预警位，行情可能已经越过该价。标注「这根」的时间指触发所在 K 线的开盘时间。标注「提醒」的时间是本次监控首次发现信号的时间，详情可查看对应报价。切换合约、周期或重载页面会清除本次监控时间，保留行情还原的历史预警，包括未确认的记录。选择次根确认的顶底时，「全部标记」还会显示对应的前一根预警（如有）。</p>
             <p><b>顶和底</b>　还需对应影线至少 0.5 倍均幅，收盘从极值收回至少 0.75 倍均幅且回到相应外轨内侧。当根收回至少 60% 振幅就标记。否则仅再等 1 根，要求未越过极值、收回至少一半振幅且收盘继续反向移动。标记在实际确认时出现。冷却只限制盘中提醒。</p>
             <p><b class="turn">■ KDJ 拐头</b>　在预警或分型收盘时看 KDJ（9、3、3）。底部要求最近两根内 K 由降或走平转为上升，本根 K、J 同升。顶部相反。RSI（14）与前一根比，同向只作辅助。副图与指针联动，最新未收盘时显示上一根收盘读数。</p>
-            <p><b>MACD（12、26、9）</b>　蓝线 DIF 为收盘价的 12 期 EMA 减去 26 期 EMA，橙线 DEA 为 DIF 的 9 期 EMA。柱高为 DIF 减 DEA。零轴上方为绿柱，下方为红柱。颜色表示两条线的相对位置，不能单凭颜色判断下一根涨跌。连续收满 34 根后开始显示，未收盘时显示上一根的读数。切换副图不改变预警和模拟交易。</p>
+            <p><b>MACD（12、26、9）</b>　蓝线 DIF 为收盘价的 12 期 EMA 减去 26 期 EMA，橙线 DEA 为 DIF 的 9 期 EMA。柱高为 DIF 减 DEA。零轴上方为绿柱，下方为红柱。颜色表示两条线的相对位置，不能单凭颜色判断下一根涨跌。连续收满 34 根后开始显示，未收盘时显示上一根的读数。ATR、OBV 等主副图新指标使用当前行情并标注未收盘。切换副图不改变预警和模拟交易。</p>
             <p><b>★ K 值背离</b>　局部分型确认时，与此前同侧分型相比，价格更高、K 值更低为顶背离。价格更低、K 值更高为底背离。</p>
             <p><b class="trend">◆ 上涨中 / 下跌中</b>　菱形记录当时确认的趋势。底分型后向上突破前高和重叠区，回踩守住且收盘高于小周期均价，标记上涨中。顶分型后反向满足条件则标记下跌中。最多跟踪 12 根。小周期数据不完整时跳过该根确认。</p>
             <p>复盘按后续 3 根和 6 根计算，基准为提醒收盘价。24 小时方向统计只适用于 4H。样本可能重叠，方向吻合不等于交易胜率。时间区间只控制图表视野。阶段筛选仅改变显示和统计。</p>
@@ -143,10 +165,10 @@
           <div class="chart-hud" id="chart-hud">
             <div class="readout" id="readout">正在获取 K 线…</div>
             <div id="chan-confirmation" role="status" aria-label="所选分型的确认时间和价格" hidden></div>
-            <div id="band-values" aria-label="十字线所在 K 线的布林带"></div>
+            <div id="indicator-values" aria-label="十字线所在 K 线的主图指标" hidden></div>
             <div id="risk-levels" role="status">正在计算本根预警位</div>
           </div>
-          <div class="study-hud" id="study-hud" hidden><div id="values" aria-label="已收盘指标读数"></div></div>
+          <div class="study-hud" id="study-hud" hidden><div id="values" aria-label="副图指标读数"></div></div>
           <div id="chan-key" hidden>
             <span id="advance-key"><i>盘中顶/底</i>未收盘，可能撤回 <i>套·顶空/底多</i>次级别已收盘确认</span>
             <span>顶底标在极值处</span><span id="confirm-key">蓝勾标在确认收盘价，点击查看时间</span>
