@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from freqtrade.rpc.strategy_replay import trade_overlay
+from freqtrade.rpc.strategy_replay import trade_overlay, transaction_fields
 from freqtrade.rpc.study_receipt import COINS, _number, _stamp, _symbol
 from freqtrade.strategy.chan_structure import SECONDS
 
@@ -307,6 +307,7 @@ def _render(data, cost, symbol, step, left, right, title, assumptions):
             continue
         tid = f"weekly:{cost}:{i}"
         rows[tid] = row
+        entry_event = row["events"][0]  # receipt verifies the initial fill/reason
         trades.append(
             dict(
                 id=tid,
@@ -314,6 +315,15 @@ def _render(data, cost, symbol, step, left, right, title, assumptions):
                 entry_time=row["entry_time"],
                 exit_time=row["exit_time"],
                 entry_price=row["entry_price"],
+                # The archived weekly simulator fills entry_limit at the posted
+                # price (no improvement), unlike the timeout/market executions.
+                entry_order_type="limit" if entry_event["reason"] == "entry_limit" else "market",
+                **(
+                    {"entry_limit_price": entry_event["price"]}
+                    if entry_event["reason"] == "entry_limit"
+                    else {}
+                ),
+                exit_order_type="market",
                 exit_price=row["exit_price"],
                 exit_reason=row["exit_reason"],
                 pnl_pct=100 * row["net"] / row["notional"],
@@ -397,6 +407,9 @@ def _add_trade_levels(trade, row, overlay, bucket, line):
                 control="trades",
                 time=bucket(partial["time"]),
                 price=partial["price"],
+                **transaction_fields(
+                    row["side"], "exit", order_type="limit", limit_price=partial["price"]
+                ),
             )
         )
     updates = []

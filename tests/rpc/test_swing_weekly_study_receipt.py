@@ -152,6 +152,31 @@ class WeeklyStudyReceiptTests(TestCase):
                     self.assertEqual(lines["stop:1"]["end_time"], bucket(raw["exit_time"]))
                     self.assertTrue(all(m["time"] < END for m in markers))
 
+    def test_limit_entry_and_partial_price_known_but_timeout_is_market(self):
+        long, short = episode(), episode("short", terminal=True)
+        long["events"][0]["reason"] = "entry_limit"
+        short["events"][0]["reason"] = "entry_timeout"
+        self.ledgers = {"mixed": [long], "taker": [short]}
+        self.emit()
+        original = self.path.read_bytes()
+        for tier, directions in (
+            ("mixed", ["buy", "sell", "sell"]),
+            ("taker", ["sell", "buy", "buy"]),
+        ):
+            marks = REGISTRY.render("cs_regime_weekly", self.ctx(tier=tier))["markers"]
+            self.assertEqual([m["order_side"] for m in marks], directions)
+            self.assertEqual(marks[1]["order_type"], "market")
+            self.assertNotIn("limit_price", marks[1])
+            self.assertEqual(marks[2]["order_type"], "limit")
+            self.assertEqual(marks[2]["limit_price"], marks[2]["price"])
+            if tier == "mixed":
+                self.assertEqual(marks[0]["order_type"], "limit")
+                self.assertEqual(marks[0]["limit_price"], long["events"][0]["price"])
+            else:
+                self.assertEqual(marks[0]["order_type"], "market")
+                self.assertNotIn("limit_price", marks[0])
+        self.assertEqual(self.path.read_bytes(), original)
+
     def test_no_half_tp_does_not_invent_partial_or_trailing_events(self):
         self.ledgers["mixed"] = [episode(no_tp=True)]
         self.emit()

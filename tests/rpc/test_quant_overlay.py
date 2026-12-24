@@ -86,6 +86,14 @@ class QuantTests(TestCase):
             self.assertEqual(marker["codes"], [code])
             self.assertEqual(marker["time"], int(bars.date.iat[index].timestamp()))
             self.assertEqual(marker["price"], bars.high.iat[index])
+            if code == "unfilled":
+                self.assertEqual(marker["order_type"], "limit")
+                self.assertEqual(
+                    marker["limit_price"], max(bars.close.iat[index], bars.open.iat[index + 1])
+                )
+            else:
+                self.assertNotIn("order_type", marker)
+                self.assertNotIn("limit_price", marker)
 
         expect_marker(Rules(min_space=0.1), 21, "low_space")
         bars.loc[22, "high"] = 100

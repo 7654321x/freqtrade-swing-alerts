@@ -12,7 +12,7 @@ from freqtrade.enums import RunMode
 from freqtrade.rpc.api_server import swing_alerts
 from freqtrade.rpc.quant_overlay import build_quant_5m_overlay
 from freqtrade.rpc.strategy_registry import REGISTRY, OverlayContext
-from freqtrade.rpc.strategy_replay import _closed_replay, trade_overlay
+from freqtrade.rpc.strategy_replay import _closed_replay, trade_overlay, transaction_fields
 from freqtrade.strategy.price_action import BAR, price_action_snapshot
 from swing_viewer import create_app
 from tests.rpc.test_quant_overlay import setup as five_minute_fixture
@@ -61,6 +61,8 @@ class StrategyRegistryTests(TestCase):
                 ],
             )
             self.assertEqual(len({x["group"] for x in listing}), 2)
+            five = next(x for x in listing if x["id"] == "swing_5m")
+            self.assertFalse(next(c for c in five["controls"] if c["id"] == "vetoed")["default"])
             for x in listing:
                 self.assertIn(x["default_timeframe"], x["supported_timeframes"])
                 self.assertTrue(all(c["id"] and c["label"] for c in x["controls"]))
@@ -165,6 +167,14 @@ class StrategyRegistryTests(TestCase):
             if m["kind"] in ("entry", "exit"):
                 trade = next(t for t in source["trades"] if t["id"] == m["trade_id"])
                 self.assertEqual(m["price"], trade[m["kind"] + "_price"])
+                self.assertEqual(m["order_status"], "filled")
+                self.assertEqual(m["order_side"], "sell" if m["kind"] == "entry" else "buy")
+                if m["kind"] == "entry":
+                    self.assertEqual(m["order_type"], "limit")
+                    self.assertEqual(m["limit_price"], max(bars.open.iat[22], bars.close.iat[21]))
+                else:
+                    self.assertEqual(m["order_type"], "market")
+                    self.assertNotIn("limit_price", m)
 
     def test_four_hour_signals_equal_paper_without_using_live_bar_or_account(self):
         bars = candles(*[FLAT] * 5, TOP, DOWN, FLAT, *[FLAT] * 7, BOTTOM, UP, FLAT, FLAT)
@@ -173,6 +183,11 @@ class StrategyRegistryTests(TestCase):
         overlay = REGISTRY.render("swing_4h", context(bars))
         trades = overlay["drawer"]["trades"]
         self.assertEqual({t["side"] for t in trades}, {"long", "short"})
+        for m in overlay["markers"]:
+            expected = "buy" if (m["side"] == "long") == (m["kind"] == "entry") else "sell"
+            self.assertEqual(m["order_side"], expected)
+            self.assertEqual(m["order_status"], "filled")
+            self.assertNotIn("limit_price", m)
         expected = {
             (side, int((r.date + BAR).timestamp()))
             for side in ("long", "short")
@@ -226,6 +241,43 @@ class StrategyRegistryTests(TestCase):
             ]
             self.assertTrue(drawer["message"])
             self.assertIsNone(drawer["summary"]["net_pct"])
+
+    def test_marker_metadata_is_action_based_and_unknown_order_details_are_absent(self):
+        for side, entry, exit_ in (("long", "buy", "sell"), ("short", "sell", "buy")):
+            self.assertEqual(transaction_fields(side, "entry")["order_side"], entry)
+            self.assertEqual(transaction_fields(side, "exit")["order_side"], exit_)
+            self.assertEqual(
+                transaction_fields(side, "veto"),
+                dict(order_side=entry, order_status="vetoed"),
+            )
+        self.assertNotIn("order_type", transaction_fields("short", "exit", order_type="unknown"))
+        for invalid in (None, "123", [], True, float("nan"), -1, 0):
+            self.assertNotIn(
+                "limit_price",
+                transaction_fields("long", "entry", order_type="limit", limit_price=invalid),
+            )
+        self.assertEqual(
+            transaction_fields("long", "entry", order_type="limit", limit_price=1.23456789),
+            dict(
+                order_side="buy", order_status="filled", order_type="limit", limit_price=1.23456789
+            ),
+        )
+        self.assertNotIn(
+            "limit_price", transaction_fields("long", "exit", order_type="market", limit_price=1)
+        )
+        # Pretrade filters cannot become a pending order or fake a limit price.
+        vetoed = [
+            dict(time=1, price=2, side="long", label="pretrade"),
+            dict(
+                time=2, price=3, side="short", label="unfilled", order_type="limit", limit_price=4
+            ),
+        ]
+        markers = trade_overlay([], vetoed, title="", assumptions="")["markers"]
+        self.assertEqual([m["order_side"] for m in markers], ["buy", "sell"])
+        self.assertNotIn("order_type", markers[0])
+        self.assertEqual(markers[1]["limit_price"], 4)
+        self.assertEqual(markers[1]["price"], 3)
+        self.assertTrue(all(m["order_status"] == "vetoed" for m in markers))
 
     def test_ambiguous_intrabar_loss_first_and_closed_equity_drawdown(self):
         dates = pd.date_range("2026-01-01", periods=3, tz="UTC", freq="4h")

@@ -498,54 +498,238 @@ export function weeklyScaleRange(overlay, layers, selectedId, first, last) {
   return Number.isFinite(minValue) ? {priceRange:{minValue,maxValue}} : null;
 }
 
-// All coordinates are absolute candle-open seconds and quote prices. Strategy labels and
-// details are supplied by the registry; no trading decision is made by this renderer.
-export function drawRegistryOverlay(ctx, overlay, x, y, size, layers, selectedId, selectedMarker) {
+// Candle precision is a display property, never an order/tick-size calculation.
+function decimalPlaces(value) {
+  const [mantissa, exponent='0'] = String(value).toLowerCase().split('e');
+  return Math.max(0, (mantissa.split('.')[1]?.length ?? 0)-Number(exponent));
+}
+export function candlePriceDigits(bars) {
+  let digits = null;
+  for (const bar of bars) for (const key of ['open','high','low','close']) {
+    if (Number.isFinite(bar[key])) digits = Math.max(digits ?? 0, decimalPlaces(bar[key]));
+  }
+  return digits == null ? null : Math.min(12,digits);
+}
+export function orderPrice(value, digits) {
+  if (!Number.isFinite(value)) return '—';
+  const places = Number.isInteger(digits) ? digits : Math.min(12,decimalPlaces(value));
+  return value.toLocaleString('en-US',{useGrouping:false,minimumFractionDigits:places,maximumFractionDigits:places});
+}
+const validLimit = marker => marker.order_type === 'limit' && Number.isFinite(marker.limit_price) && marker.limit_price > 0;
+
+// One action mapping for every registry strategy. Original position direction,
+// reason, fill price and order fields remain unchanged in the ledger.
+export function quantMarkerStyle(marker, digits, tradeSide) {
+  let action = marker.order_side;
+  if (!['buy','sell'].includes(action)) {
+    const side = marker.side ?? tradeSide;
+    if (['long','short'].includes(side) && ['entry','exit','veto'].includes(marker.kind)) {
+      action = (side==='long') !== (marker.kind==='exit') ? 'buy' : 'sell';
+    }
+  }
+  if (marker.kind==='veto') return {text:'',shape:'cross',position:action==='sell'?'aboveBar':'belowBar',
+    color:'#85919c',pending:false};
+  if (!['buy','sell'].includes(action) || (!['entry','exit'].includes(marker.kind) && marker.order_status!=='pending')) return null;
+  const buy=action==='buy', pending=marker.order_status==='pending', label=buy?'B':'S';
+  return {text:validLimit(marker)?label+' '+orderPrice(marker.limit_price,digits):label,
+    shape:buy?'arrowUp':'arrowDown',position:buy?'belowBar':'aboveBar',
+    color:pending?(buy?'#70b7a5':'#eb929d'):(buy?'#00896b':'#d84258'),pending};
+}
+export function quantMarkerDetail(marker, digits, trade, formatTime) {
+  const parts = [];
+  if (formatTime) parts.push(formatTime(marker.time));
+  if (marker.label) parts.push(marker.label);
+  if (marker.detail && marker.detail!==marker.label) parts.push(marker.detail);
+  if (marker.order_status==='pending') parts.push('待成交');
+  else if (marker.order_status==='filled') parts.push('已成交');
+  if (validLimit(marker)) parts.push('限价 '+orderPrice(marker.limit_price,digits));
+  else if(marker.order_type==='limit') parts.push('限价单（原挂单价未知）');
+  else if(marker.order_type==='market') parts.push('市价');
+  if (Number.isFinite(marker.price)) {
+    const role=marker.kind==='veto'?'参考价':marker.order_status==='pending'?'挂单参考价':'成交价';
+    parts.push(role+' '+orderPrice(marker.price,digits));
+  }
+  if (Number.isFinite(trade?.pnl_pct)) parts.push('本笔盈亏 '+trade.pnl_pct.toFixed(2)+'%');
+  return parts.join(' · ');
+}
+export function indexQuantMarkers(overlay, seconds) {
+  const index=new Map();
+  if (!overlay || overlay.renderer==='chan-structure' || !Number.isFinite(seconds) || seconds<=0) return index;
+  for (const marker of overlay.markers) {
+    if (!Number.isFinite(marker.time)) continue;
+    const stamp=Math.floor(marker.time/seconds)*seconds;
+    if (!index.has(stamp)) index.set(stamp,[]);
+    index.get(stamp).push(marker);
+  }
+  return index;
+}
+export function markerHitChoice(markers, selectedMarker) {
+  if (!markers.length) return undefined;
+  return markers[(markers.findIndex(m=>m.id===selectedMarker)+1)%markers.length];
+}
+// Keep a clicked dense cluster's original members reachable if selecting one
+// changes protective-level geometry and some glyphs subsequently separate.
+export function markerCycleMembers(observed, cycle, selectedMarker, byId, on) {
+  if(!cycle || !cycle.ids.includes(selectedMarker) || !observed.some(m=>m.id===cycle.anchor))return observed;
+  return cycle.ids.map(id=>byId.get(id)).filter(m=>m&&on(m));
+}
+export function hitRegistryAt(hits, point) {
+  if (!point) return undefined;
+  return hits.findLast(h=>h.box && point.x>=h.box.left && point.x<=h.box.right &&
+    point.y>=h.box.top && point.y<=h.box.bottom) ??
+    hits.findLast(h=>Math.hypot(h.x-point.x,h.y-point.y)<=9);
+}
+
+// Reserve physical label/icon boxes, not guesses at chart time slots. The grid
+// avoids quadratic comparisons when every compressed candle carries vetoes.
+function markerRoom(size) {
+  const cells=new Map();
+  function keys(box) {
+    const out=[];
+    for(let x=Math.floor((box.left-2)/24);x<=Math.floor((box.right+2)/24);x++)
+      for(let y=Math.floor((box.top-2)/24);y<=Math.floor((box.bottom+2)/24);y++) out.push(x+','+y);
+    return out;
+  }
+  return box=>{
+    if (box.left<1 || box.right>size.width-1 || box.top<1 || box.bottom>size.height-1) return false;
+    const ids=keys(box);
+    if (ids.some(id=>cells.get(id)?.some(a=>a.left<box.right+2&&a.right+2>box.left&&a.top<box.bottom+2&&a.bottom+2>box.top))) return false;
+    for (const id of ids) {
+      if(!cells.has(id)) cells.set(id,[]);
+      cells.get(id).push(box);
+    }
+    return true;
+  };
+}
+function referenceLabel(ctx, label, x, y, size, reserve) {
+  const width=Math.ceil(ctx.measureText(label).width);
+  const initial=Math.max(3,Math.min(size.width-width-3,x));
+  for(const shift of [0,-16,16,-32,32,-48,48,-64,64]) {
+    for(const offset of [0,-(width+8),width+8]){
+      const left=initial+offset,cy=y+shift;
+      const box={left:left-2,right:left+width+2,top:cy-7,bottom:cy+7};
+      if(reserve(box)) {
+        ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillText(label,left,cy);
+        return;
+      }
+    }
+  }
+}
+function markerGroups(markers, on, digits, trades, seconds) {
+  const groups=new Map();
+  for(const marker of markers) {
+    if(!on(marker)) continue;
+    const style=quantMarkerStyle(marker,digits,trades.get(marker.trade_id)?.side);
+    if(!style || !Number.isFinite(marker.time)) continue;
+    const time=Math.floor(marker.time/seconds)*seconds;
+    const veto=style.shape==='cross';
+    const key=veto?time+':veto:'+style.position:[time,style.shape,style.text,style.pending].join(':');
+    if(!groups.has(key)) groups.set(key,{time,style,markers:[]});
+    groups.get(key).markers.push(marker);
+  }
+  return [...groups.values()].sort((a,b)=>Number(a.style.shape==='cross')-Number(b.style.shape==='cross') ||
+    Number(b.style.pending)-Number(a.style.pending) || a.time-b.time);
+}
+function markerBox(style, px, anchor, width, size, reserve) {
+  const dir=style.position==='belowBar'?1:-1;
+  const cross=style.shape==='cross';
+  const gap=cross?12:25;
+  const textX=Math.max(width/2+3,Math.min(size.width-width/2-3,px));
+  for(let lane=0;lane<Math.ceil(size.height/gap);lane++){
+    const cy=anchor+dir*(7+lane*gap), ty=cy+dir*11;
+    const box={
+      left:Math.min(px-6,textX-width/2-2),right:Math.max(px+6,textX+width/2+2),
+      top:cross?cy-6:Math.min(cy-7,ty-7),bottom:cross?cy+6:Math.max(cy+7,ty+7)
+    };
+    if(reserve(box)) return {x:px,y:cy,tx:textX,ty,box};
+    if(dir===1 && box.bottom>=size.height || dir===-1 && box.top<=0) break;
+  }
+  return null;
+}
+function paintArrow(ctx, style, slot) {
+  const {x,y,tx,ty}=slot, r=4;
+  ctx.strokeStyle=ctx.fillStyle=style.color;
+  ctx.lineWidth=slot.selected?1.5:1;
+  ctx.setLineDash(style.pending?[2,2]:[]);
+  ctx.beginPath();
+  if(style.shape==='cross'){
+    ctx.moveTo(x-r,y-r);ctx.lineTo(x+r,y+r);ctx.moveTo(x+r,y-r);ctx.lineTo(x-r,y+r);ctx.stroke();
+  }else{
+    const dir=style.shape==='arrowUp'?-1:1;
+    ctx.moveTo(x,y+dir*5);ctx.lineTo(x-r,y-dir*1);ctx.lineTo(x-1.5,y-dir*1);
+    ctx.lineTo(x-1.5,y-dir*5);ctx.lineTo(x+1.5,y-dir*5);ctx.lineTo(x+1.5,y-dir*1);
+    ctx.lineTo(x+r,y-dir*1);ctx.closePath();
+    if(style.pending)ctx.stroke();else ctx.fill();
+  }
+  ctx.setLineDash([]);
+  if(style.text){ ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(style.text,tx,ty); }
+}
+
+// Coordinates are candle times and prices. The app supplies actual OHLC;
+// B/S visual placement never modifies the semantic marker data or orders.
+export function drawRegistryOverlay(ctx, overlay, x, y, size, layers, selectedId, selectedMarker,
+                                    {barsByTime=new Map(),seconds=1,digits=null,formatTime}={}) {
   if (!overlay || overlay.renderer === 'chan-structure') return [];
-  const hits = [], on = item => layerVisible(item, layers);
-  const ink = m => m.color ?? (m.kind === 'veto' ? '#758391' : m.side === 'short' ? '#c43850' : '#08785d');
-  const clipped = (a,b,c,d) => [a,b,c,d].every(Number.isFinite) && Math.max(a,b) >= 0 && Math.min(a,b) <= size.width;
+  const hits=[], on=item=>layerVisible(item,layers), reserve=markerRoom(size);
+  const trades=new Map((overlay.drawer?.trades??[]).map(t=>[t.id,t]));
+  const clipped=(a,b,c,d)=>[a,b,c,d].every(Number.isFinite)&&Math.max(a,b)>=0&&Math.min(a,b)<=size.width;
   ctx.save();
-  ctx.font = '500 11px sans-serif';
-  for (const z of overlay.zones.filter(on)) {
-    const a=x(z.start_time), b=x(z.end_time), c=y(z.low), d=y(z.high);
-    if (!clipped(a,b,c,d)) continue;
-    ctx.fillStyle=z.color ?? 'rgba(57,112,191,0.10)';
+  ctx.font='500 11px sans-serif';
+  for(const z of overlay.zones.filter(on)){
+    const a=x(z.start_time),b=x(z.end_time),c=y(z.low),d=y(z.high);
+    if(!clipped(a,b,c,d))continue;
+    ctx.fillStyle=z.color??'rgba(57,112,191,0.10)';
     ctx.fillRect(Math.min(a,b),Math.min(c,d),Math.abs(b-a),Math.abs(d-c));
-    if (z.label) { ctx.fillStyle='#4a6072';ctx.fillText(z.label,Math.max(3,a+4),Math.max(12,Math.min(c,d)+12)); }
+    if(z.label){ctx.fillStyle='#4a6072';referenceLabel(ctx,z.label,Math.max(3,a+4),Math.max(12,Math.min(c,d)+12),size,reserve);}
   }
-  for (const l of overlay.lines.filter(on)) {
-    if (l.selected_only && l.trade_id !== selectedId) continue;
-    const a=x(l.start_time), b=x(l.end_time), c=y(l.start_price), d=y(l.end_price);
-    if (!clipped(a,b,c,d)) continue;
-    ctx.strokeStyle=l.color ?? '#557b9d';
-    ctx.setLineDash(l.dash ? [4,3] : []);
-    ctx.beginPath();ctx.moveTo(a,c);ctx.lineTo(b,d);ctx.stroke();
-    ctx.setLineDash([]);
-    if (l.label) {
+  for(const line of overlay.lines.filter(on)){
+    if(line.selected_only&&line.trade_id!==selectedId)continue;
+    const a=x(line.start_time),b=x(line.end_time),c=y(line.start_price),d=y(line.end_price);
+    if(!clipped(a,b,c,d))continue;
+    ctx.strokeStyle=line.color??'#557b9d';
+    ctx.setLineDash(line.dash?[4,3]:[]);
+    ctx.beginPath();ctx.moveTo(a,c);ctx.lineTo(b,d);ctx.stroke();ctx.setLineDash([]);
+    if(line.label){
       ctx.fillStyle=ctx.strokeStyle;
-      const padding = overlay.id === 'cs_regime_weekly' && l.control === 'tradeLevels'
-        ? Math.ceil(ctx.measureText(l.label).width)+4 : 45;
-      ctx.fillText(l.label,Math.max(3,Math.min(size.width-padding,b+4)),Math.max(12,d-4));
+      const label=line.control==='tradeLevels'&&line.start_price===line.end_price&&!/\d/.test(line.label)
+        ? line.label+' '+orderPrice(line.start_price,digits) : line.label;
+      referenceLabel(ctx,label,b+4,d-8,size,reserve);
     }
   }
-  for (const m of overlay.markers.filter(on)) {
-    const px=x(m.time), py=y(m.price);
-    if (!Number.isFinite(px) || !Number.isFinite(py) || px<0 || px>size.width || py<0 || py>size.height) continue;
-    const selected = m.id === selectedMarker || (!!m.trade_id && m.trade_id === selectedId);
-    const color=ink(m), r=selected ? 5 : 4;
-    ctx.strokeStyle=color;ctx.fillStyle=color;
-    ctx.beginPath();
-    if (m.kind === 'veto') {
-      ctx.moveTo(px-r,py-r);ctx.lineTo(px+r,py+r);ctx.moveTo(px+r,py-r);ctx.lineTo(px-r,py+r);ctx.stroke();
-    } else if (m.kind === 'exit') {
-      ctx.arc(px,py,r,0,Math.PI*2);ctx.fill();
-    } else {
-      const dir=m.side==='short'?-1:1;
-      ctx.moveTo(px,py);ctx.lineTo(px-r,py+dir*r*2);ctx.lineTo(px+r,py+dir*r*2);ctx.closePath();ctx.fill();
+  const active=overlay.markers.find(m=>m.id===selectedMarker&&m.order_status==='pending'&&on(m)&&validLimit(m));
+  if(active){
+    const style=quantMarkerStyle(active,digits,trades.get(active.trade_id)?.side);
+    const a=x(active.time),h=y(active.limit_price);
+    if(style&&clipped(a,size.width,h,h)){
+      ctx.strokeStyle=ctx.fillStyle=style.color;ctx.setLineDash([4,3]);
+      ctx.beginPath();ctx.moveTo(a,h);ctx.lineTo(size.width,h);ctx.stroke();ctx.setLineDash([]);
+      referenceLabel(ctx,(style.shape==='arrowUp'?'B挂 ':'S挂 ')+orderPrice(active.limit_price,digits),size.width,h-8,size,reserve);
     }
-    ctx.fillText(m.label,Math.max(3,Math.min(size.width-60,px+7)),Math.max(12,Math.min(size.height-4,py-6)));
-    hits.push({x:px,y:py,title:m.label+' '+m.price,tradeId:m.trade_id,marker:m});
+  }
+  for(const group of markerGroups(overlay.markers,on,digits,trades,seconds)){
+    const {style,time,markers}=group;
+    const bar=barsByTime.get(time);
+    const px=x(time), anchor=y(bar?.[style.position==='belowBar'?'low':'high']??markers[0].price);
+    if(!Number.isFinite(px)||!Number.isFinite(anchor)||px<0||px>size.width||anchor<0||anchor>size.height)continue;
+    const width=style.text?Math.ceil(ctx.measureText(style.text).width):0;
+    const slot=markerBox(style,px,anchor,width,size,reserve);
+    if(slot){
+      slot.selected=markers.some(m=>m.id===selectedMarker || (!!m.trade_id&&m.trade_id===selectedId));
+      paintArrow(ctx,style,slot);
+      hits.push({...slot,time,style,markers:[...markers]});
+      continue;
+    }
+    // At extreme zoom, collapse only nearby same-action glyphs. All raw events
+    // still remain in the candle readout, and grouped hits retain every reason.
+    const sameStyle=h=>h.style.shape===style.shape&&h.style.pending===style.pending;
+    const near=hits.find(h=>h.time===time&&sameStyle(h)) ??
+      hits.find(h=>sameStyle(h)&&Math.abs(h.x-px)<=12);
+    if(near)near.markers.push(...markers);
+  }
+  for(const hit of hits){
+    hit.marker=hit.markers[0];hit.tradeId=hit.marker.trade_id;
+    hit.title=(hit.markers.length>1?hit.markers.length+' 个事件 · 点击轮换：':'')+
+      hit.markers.map(m=>quantMarkerDetail(m,digits,trades.get(m.trade_id),formatTime)).join('；');
   }
   ctx.restore();
   return hits;

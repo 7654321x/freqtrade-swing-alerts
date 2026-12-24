@@ -47,7 +47,7 @@ def build_quant_5m_overlay(bars_5m, bars_1h, as_of, rules=None, *, cost_tier: Co
     candidates, vetoed = [], []
     reasons = {**REASONS, "low_space": f"空间不足{rules.min_space * 100:g}%"}
 
-    def veto(j, side, codes):
+    def veto(j, side, codes, **order):
         bar = bars.iloc[j]
         vetoed.append(
             dict(
@@ -56,6 +56,7 @@ def build_quant_5m_overlay(bars_5m, bars_1h, as_of, rules=None, *, cost_tier: Co
                 price=float(bar.low if side == "long" else bar.high),
                 codes=codes,
                 label=" / ".join(reasons[c] for c in codes),
+                **order,
             )
         )
 
@@ -89,11 +90,28 @@ def build_quant_5m_overlay(bars_5m, bars_1h, as_of, rules=None, *, cost_tier: Co
         np.zeros(1),
     )
 
+    def submitted_limit(signal):
+        # The frozen Swing5mPaper custom_entry_price takes the better same-side
+        # quote or previous close. The replay's quote proxy is the next open.
+        closed_price = path.close[signal.index - 1]
+        quote = path.opening[signal.index]
+        return float(max(quote, closed_price) if signal.short else min(quote, closed_price))
+
     def skipped(signal, reason):
-        # Portfolio vetoes are evaluated later but belong to the originating signal candle.
-        veto(signal.index - 1, "short" if signal.short else "long", [reason])
+        # Portfolio vetoes belong to the signal candle. Only "unfilled" represents
+        # an actually modeled limit attempt; other filters never submit an order.
+        order = (
+            dict(order_type="limit", limit_price=submitted_limit(signal))
+            if reason == "unfilled"
+            else {}
+        )
+        veto(signal.index - 1, "short" if signal.short else "long", [reason], **order)
 
     records, _ = portfolio(signals, {"chart": path}, cost, rules, on_skip=skipped)
+    limits = {
+        (signal.entry_time, "short" if signal.short else "long"): submitted_limit(signal)
+        for signal in signals
+    }
     trades = []
     for row in records:
         _, _, neutral, _ = levels(
@@ -106,9 +124,12 @@ def build_quant_5m_overlay(bars_5m, bars_1h, as_of, rules=None, *, cost_tier: Co
                 pattern=row["pattern"],
                 entry_time=row["entry_time"],
                 entry_price=row["entry_price"],
+                entry_order_type="limit",
+                entry_limit_price=limits[(row["entry_time"], row["side"])],
                 exit_time=row["exit_time"],
                 exit_price=row["exit_price"],
                 exit_reason=EXITS[row["exit_reason"]],
+                exit_order_type="market",
                 pnl_pct=100 * row["net"] / NOTIONAL,
                 wallet_pct=100 * row["net"] / WALLET,
                 stop_price=row["initial_stop"],

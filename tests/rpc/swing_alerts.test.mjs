@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import {
-  chartView, drawRegistryOverlay, weeklyScaleRange, strategySummary, chooseStrategy, strategyTimeframe, layerVisible, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  chartView, drawRegistryOverlay, weeklyScaleRange, strategySummary, candlePriceDigits, orderPrice,
+  indexQuantMarkers, quantMarkerStyle, quantMarkerDetail, markerHitChoice, markerCycleMembers, hitRegistryAt, chooseStrategy, strategyTimeframe, layerVisible, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, indicatorSelection, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views, visibleWindow,
@@ -999,29 +1000,143 @@ test('focus keeps only A points and wave winners, details restores raw streams, 
   assert.equal(data.chan_nested.length,2);
 });
 
-test('an unknown strategy draws declared markers, lines, zones, drawer and selected trade levels', () => {
+function quantCanvas(){
+  const labels=[], paths=[], boxes=[];
+  const ctx={save(){},restore(){},setLineDash(dash){this.dash=dash;},beginPath(){this.path=[];},
+    moveTo(...a){this.path.push(a);},lineTo(...a){this.path.push(a);},
+    fillRect(...a){boxes.push(a);},closePath(){},
+    fill(){paths.push({path:this.path,color:this.fillStyle,dash:this.dash,filled:true});},
+    stroke(){paths.push({path:this.path,color:this.strokeStyle,dash:this.dash,filled:false});},
+    fillText(text,x,y){labels.push({text,x,y,color:this.fillStyle,align:this.textAlign});},
+    measureText(text){return {width:text.length*6};}};
+  return {ctx,labels,paths,boxes};
+}
+
+test('one action mapping covers entry, exit, limit status, precision and veto details',()=>{
+  const cases=[
+    [{kind:'entry',side:'long'},'B','arrowUp','belowBar'],
+    [{kind:'exit',side:'short'},'B','arrowUp','belowBar'],
+    [{kind:'entry',side:'short'},'S','arrowDown','aboveBar'],
+    [{kind:'exit',side:'long'},'S','arrowDown','aboveBar'],
+    [{kind:'exit',side:'long',order_side:'buy'},'B','arrowUp','belowBar'],
+    [{kind:'entry',side:'long',order_type:'limit',limit_price:1520.3,order_status:'filled'},'B 1520.3','arrowUp','belowBar'],
+    [{kind:'exit',side:'long',order_type:'limit',limit_price:1548,order_status:'pending'},'S 1548.0','arrowDown','aboveBar'],
+    [{kind:'entry',side:'short',order_type:'market',limit_price:123},'S','arrowDown','aboveBar'],
+    [{kind:'entry',side:'long',order_type:'limit',price:1520.3},'B','arrowUp','belowBar'],
+    [{kind:'entry',side:'short',order_type:'limit',limit_price:NaN},'S','arrowDown','aboveBar'],
+  ];
+  for(const [marker,text,shape,position] of cases){
+    const actual=quantMarkerStyle(marker,1);
+    assert.deepEqual([actual.text,actual.shape,actual.position],[text,shape,position]);
+  }
+  const pending=quantMarkerStyle(cases[6][0],1);
+  assert.equal(pending.pending,true);
+  assert.notEqual(pending.color,quantMarkerStyle({kind:'exit',side:'long'},1).color);
+  const veto={kind:'veto',side:'short',label:'已有持仓或挂单',detail:'止损冷却中',price:.00123,order_type:'limit',limit_price:.00124};
+  assert.deepEqual(quantMarkerStyle(veto,5),{text:'',shape:'cross',position:'aboveBar',color:'#85919c',pending:false});
+  assert.match(quantMarkerDetail(veto,5),/已有持仓或挂单.*止损冷却中.*0.00124.*0.00123/);
+  assert.match(quantMarkerDetail({kind:'entry',side:'long',order_type:'limit',price:1520.3},1),/原挂单价未知.*成交价 1520.3/);
+  assert.equal(quantMarkerStyle({kind:'signal',side:'long'},1),null);
+  const digits=candlePriceDigits([{open:.0012,high:.0012345,low:.0011,close:.00123}]);
+  assert.equal(digits,7);
+  assert.equal(orderPrice(.0012345,digits),'0.0012345');
+  assert.equal(orderPrice(1548,1),'1548.0');
+  assert.equal(orderPrice(1e-7,null),'0.0000001');
+});
+
+test('an unknown strategy draws unified B/S, textless veto, declared zones and selected levels',()=>{
   const q={id:'future_x',
     markers:[{id:'entry',trade_id:'a',time:300,price:100,side:'long',kind:'entry',label:'开多',control:'signals'},
-      {id:'exit',trade_id:'a',time:600,price:105,kind:'exit',label:'止盈',control:'signals'},
-      {id:'veto',time:900,price:112,kind:'veto',label:'风控',control:'blocked'}],
+      {id:'exit',trade_id:'a',time:600,price:105,side:'long',kind:'exit',label:'止盈',control:'signals'},
+      {id:'veto',time:900,price:112,side:'short',kind:'veto',label:'风控',control:'blocked'}],
     lines:[{id:'stop',trade_id:'a',start_time:300,end_time:600,start_price:97,end_price:97,control:'levels',selected_only:true},
       {id:'other',trade_id:'b',start_time:300,end_time:600,start_price:95,end_price:95,control:'levels',selected_only:true}],
     zones:[{id:'area',start_time:300,end_time:600,low:95,high:110,control:'boxes'}],
-    drawer:{summary:{trades:1,win_pct:100,net_pct:.6,max_drawdown_pct:2.8},trades:[]}};
-  const lines=[],labels=[],boxes=[];
-  const ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},arc(){},fillRect(...a){boxes.push(a);},
-    closePath(){},fill(){},stroke(){lines.push(this.strokeStyle);},fillText(s){labels.push(s);}};
-  const draw=(opts,selected='a')=>drawRegistryOverlay(ctx,q,t=>t/10,p=>p,{width:200,height:200},opts,selected);
+    drawer:{summary:{trades:1,win_pct:100,net_pct:.6,max_drawdown_pct:2.8},trades:[{id:'a',side:'long',pnl_pct:.6}]}};
+  const {ctx,labels,paths,boxes}=quantCanvas();
+  const barsByTime=new Map([[300,{low:95,high:105}],[600,{low:98,high:110}],[900,{low:102,high:115}]]);
+  const draw=(opts,selected='a')=>drawRegistryOverlay(ctx,q,t=>t/5,p=>200-p,{width:250,height:200},opts,selected,null,{barsByTime,seconds:300,digits:1});
   const hits=draw({signals:true,blocked:true,levels:true,boxes:true});
-  assert.deepEqual(labels,['开多','止盈','风控']);
-  assert.equal(lines.length,2);
-  assert.deepEqual(hits.map(h=>[h.marker.id,h.x]),[['entry',30],['exit',60],['veto',90]]);
-  assert.deepEqual(boxes,[[30,95,30,15]]);
+  assert.deepEqual(labels.map(v=>v.text),['B','S']);
+  assert.deepEqual(hits.map(h=>[h.marker.id,h.x]),[['entry',60],['exit',120],['veto',180]]);
+  assert.ok(hits[0].y>200-95);assert.ok(hits[1].y<200-110);
+  assert.equal(paths.filter(p=>p.color==='#85919c'&&!p.filled).length,1);
+  assert.equal(paths.filter(p=>p.color==='#00896b'&&p.filled).length,1);
+  assert.equal(paths.filter(p=>p.color==='#d84258'&&p.filled).length,1);
+  assert.match(hits[1].title,/止盈.*0.60%/);
+  assert.match(hits[2].title,/风控/);
+  assert.deepEqual(boxes,[[60,90,60,15]]);
   assert.deepEqual(draw({}),[]);
   assert.equal(layerVisible({control:'signals'},{signals:false}),false);
-  assert.equal(layerVisible({},{signals:false}),true);
   assert.match(strategySummary(q.drawer),/交易 1 笔 · 胜率 100.00% · 净收益 0.60% · 最大回撤 2.80%/);
   assert.match(strategySummary({summary:{trades:null,win_pct:null,net_pct:null,max_drawdown_pct:null}}),/交易 — 笔 · 胜率 —/);
+});
+
+test('compressed and same-candle events never overlap text boxes; every reason remains accessible',()=>{
+  const events=[];
+  for(let i=0;i<24;i++){
+    const time=300+300*(i%5);
+    events.push({id:'event'+i,time,kind:'entry',side:'long',price:100,order_type:'limit',
+      limit_price:100+Math.floor(i/2)*.1,order_status:'filled',label:'真实原因 '+i,control:'trades'});
+  }
+  events.push({id:'veto1',time:300,kind:'veto',side:'long',price:100,label:'止损冷却中',control:'vetoed'},
+              {id:'veto2',time:300,kind:'veto',side:'long',price:100,label:'已有持仓或挂单',control:'vetoed'});
+  const overlay={id:'future_dense',markers:events,lines:[],zones:[],drawer:{trades:[]}};
+  const bars=new Map(Array.from({length:5},(_,i)=>[300+i*300,{low:99,high:101}]));
+  const index=indexQuantMarkers(overlay,300);
+  assert.equal([...index.values()].flat().length,events.length);
+  for(const scale of [.005,.04]){
+    const {ctx,labels}=quantCanvas();
+    const hits=drawRegistryOverlay(ctx,overlay,t=>40+t*scale,p=>200-p,{width:260,height:220},
+      {trades:true,vetoed:true},null,null,{barsByTime:bars,seconds:300,digits:1});
+    assert.ok(hits.length>0);
+    assert.ok(labels.every(l=>/^B \d+\.\d$/.test(l.text)));
+    for(let i=0;i<hits.length;i++)for(let j=i+1;j<hits.length;j++){
+      const a=hits[i].box,b=hits[j].box;
+      assert.ok(a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top);
+    }
+    const combined=hits.find(h=>h.markers.length>1);
+    assert.ok(combined);
+    assert.equal(markerHitChoice(combined.markers,null),combined.markers[0]);
+    assert.equal(markerHitChoice(combined.markers,combined.markers[0].id),combined.markers[1]);
+    assert.match(combined.title,/点击轮换/);
+    assert.equal(hitRegistryAt(hits,{x:(combined.box.left+combined.box.right)/2,y:(combined.box.top+combined.box.bottom)/2}),combined);
+    const visible=hits.flatMap(h=>h.markers);
+    assert.equal(new Set(visible.map(m=>m.id)).size,visible.length);
+    assert.ok(visible.every(m=>events.includes(m)));
+  }
+});
+
+test('actual pending limit uses light outlined action and selected guide; old unknown limit never invents a guide',()=>{
+  const m={id:'p',time:300,kind:'entry',side:'long',price:99.5,order_type:'limit',limit_price:100,
+    order_status:'pending',label:'限价开多',control:'trades'};
+  const q={id:'future_pending',markers:[m],lines:[],zones:[]};
+  const {ctx,labels,paths}=quantCanvas();
+  let hit=drawRegistryOverlay(ctx,q,t=>t/5,p=>200-p,{width:250,height:200},{trades:true},null,'p',
+    {barsByTime:new Map([[300,{low:98,high:102}]]),seconds:300,digits:1})[0];
+  assert.ok(hit);assert.equal(hit.style.pending,true);
+  assert.ok(labels.some(l=>l.text==='B 100.0'));
+  assert.ok(labels.some(l=>l.text==='B挂 100.0'));
+  assert.ok(paths.some(p=>!p.filled&&p.color==='#70b7a5'&&p.dash.length));
+  assert.match(hit.title,/待成交.*限价 100.0/);
+  const old=quantCanvas();
+  hit=drawRegistryOverlay(old.ctx,{...q,markers:[{...m,order_status:'filled',limit_price:undefined}]},
+    t=>t/5,p=>200-p,{width:250,height:200},{trades:true},null,'p',{seconds:300,digits:1})[0];
+  assert.equal(hit.style.pending,false);
+  assert.deepEqual(old.labels.map(v=>v.text),['B']);
+});
+
+test('selected level labels occupy different drawn boxes rather than printing on top of each other',()=>{
+  const {ctx,labels}=quantCanvas();
+  const overlay={id:'level_x',markers:[],zones:[],lines:[
+    {id:'l1',trade_id:'a',selected_only:true,control:'tradeLevels',start_time:300,end_time:600,start_price:100,end_price:100,label:'止损 100'},
+    {id:'l2',trade_id:'a',selected_only:true,control:'tradeLevels',start_time:300,end_time:600,start_price:100,end_price:100,label:'保本 100'}
+  ]};
+  drawRegistryOverlay(ctx,overlay,t=>t/5,p=>200-p,{width:250,height:200},{tradeLevels:true},'a',null);
+  assert.equal(labels.length,2);
+  assert.ok(Math.abs(labels[0].y-labels[1].y)>=14 ||
+    labels[0].x+labels[0].text.length*6<=labels[1].x ||
+    labels[1].x+labels[1].text.length*6<=labels[0].x);
 });
 
 
@@ -1335,4 +1450,14 @@ test('weekly scale follows primitive viewport and does not rely on global chart 
   assert.deepEqual(primitive.autoscaleInfo(1,2),{priceRange:{minValue:90,maxValue:150}});
   assert.deepEqual(callback,[20,30]);
   assert.equal(primitive.autoscaleInfo(4,7),null);
+});
+
+test('dense cluster clicking keeps prior member sequence after layout separates an event',()=>{
+  const a={id:'a'},b={id:'b'},c={id:'c'},other={id:'other'};
+  const byId=new Map([a,b,c,other].map(m=>[m.id,m]));
+  const cycle={anchor:'a',ids:['a','b','c']};
+  assert.deepEqual(markerCycleMembers([a],cycle,'b',byId,()=>true),[a,b,c]);
+  assert.equal(markerHitChoice(markerCycleMembers([a],cycle,'b',byId,()=>true),'b'),c);
+  assert.deepEqual(markerCycleMembers([a],cycle,'b',byId,m=>m.id!=='b'),[a,c]);
+  assert.deepEqual(markerCycleMembers([other],cycle,'b',byId,()=>true),[other]);
 });

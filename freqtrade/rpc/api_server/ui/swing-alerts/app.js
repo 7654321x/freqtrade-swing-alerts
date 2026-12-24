@@ -1,13 +1,14 @@
 import { CandlestickSeries, HistogramSeries, LineSeries, LineStyle, createChart } from './chart.mjs';
 import {
-  chartView, drawRegistryOverlay, weeklyScaleRange, strategySummary, chooseStrategy, strategyTimeframe, layerVisible, areaText, chanSummary, activePullback, chanBadges, chaseText, chanPointLabel,
+  chartView, drawRegistryOverlay, weeklyScaleRange, strategySummary, candlePriceDigits, orderPrice,
+  indexQuantMarkers, quantMarkerDetail, markerHitChoice, markerCycleMembers, hitRegistryAt, chooseStrategy, strategyTimeframe, layerVisible, areaText, chanSummary, activePullback, chanBadges, chaseText, chanPointLabel,
   alertOverlay, chanMarkers, chanOverlay, chartLabel, followUp, freshCloses, heading, modeAlerts,
   labelPrice, macdColor, markersAt, markerTime, newChanFractals, pattern,
   divergencePoints, duration, indicatorSelection, keyOf, momentumNote, pollDelay, review,
   shortSummary, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, pivotKey, warningOutcome,
   indicatorPreferences, indicatorKeys, studyKeys, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
-} from './signals.js?v=weekly-124';
+} from './signals.js?v=quant-markers-125';
 import { computeIndicator, publishedIndicator } from './indicators.js?v=indicators-120';
 import { localLogin } from './session.js';
 
@@ -122,7 +123,8 @@ let badgeBounds = [];
 const draw = alertOverlay(chart, candles, price, stamp, () => badgeBounds, (ctx, size) => {
   hits = drawRegistryOverlay(ctx, data?.strategy,
     t => chart.timeScale().timeToCoordinate(Math.floor(t/(data?.seconds ?? 1))*(data?.seconds ?? 1)),
-    p => candles.priceToCoordinate(p), size, chanLayers, tradeId, selectedRegistryMarker);
+    p => candles.priceToCoordinate(p), size, chanLayers, tradeId, selectedRegistryMarker,
+    {barsByTime,seconds:data?.seconds??1,digits:orderDigits,formatTime:stamp});
 }, (first,last) => weeklyScaleRange(data?.strategy,chanLayers,tradeId,first,last));
 const levelRail = element('div', '', 'level-rail');
 chartHost.after(levelRail);
@@ -186,6 +188,8 @@ let kGuide;
 let data;
 let bars = [];
 let barsByTime = new Map();
+let orderDigits = null, quantEventsByTime = new Map(), quantTradesById = new Map(), quantMarkersById = new Map();
+let markerCycle = null;
 let timeframe = '4h';
 let span = views[timeframe][1][0];
 let rangeAnchor;
@@ -483,6 +487,12 @@ function renderRisk() {
 
 let readoutSig = '';
 const chartValue = v => Math.abs(v)>=1 ? price(v) : quoteText(v);
+const eventsAt = time => (quantEventsByTime.get(time)??[]).filter(m=>layerVisible(m,chanLayers));
+const eventDetail = marker => quantMarkerDetail(marker,orderDigits,quantTradesById.get(marker.trade_id),stamp);
+const eventMembers = (hit,time) => markerCycleMembers(hit?.markers??eventsAt(time),
+  markerCycle,selectedRegistryMarker,quantMarkersById,m=>layerVisible(m,chanLayers));
+const eventsDetail = markers => (markers.length>1 ? markers.length+' 个事件 · 点击轮换：' : '')+
+  markers.map(eventDetail).join('；');
 function readout() {
   const bar = (hover != null ? barsByTime.get(hover) : null) ?? bars.at(-1);
   if (!bar || !data) return;
@@ -492,6 +502,8 @@ function readout() {
     '开 '+price(bar.open),'高 '+price(bar.high),'低 '+price(bar.low),'收 '+price(bar.close),
   ];
   if (preferences.vol) pieces.push('量 '+volume.format(bar.volume));
+  const events = hover != null ? eventsAt(bar.time) : [];
+  if (events.length) pieces.push(events.length+' 个量化事件 · 悬浮详情 / 点击查看');
   const groups=[];
   for (const [type,defs] of Object.entries(mainDefs)) {
     if (!preferences[type]) continue;
@@ -912,13 +924,19 @@ function tradeHistory() {
   updateQuantSummary();
   const drawer = data?.strategy?.drawer;
   const trades = drawer?.trades ?? [];
-  const active = trades.find(t => t.id === tradeId) ?? trades.at(-1);
+  const candidate=quantMarkersById.get(selectedRegistryMarker);
+  const event=candidate&&layerVisible(candidate,chanLayers)?candidate:null;
+  const loose=event&&event.trade_id==null;
+  const active = loose ? null : trades.find(t => t.id === tradeId) ?? trades.at(-1);
   tradeId = active?.id;
-  byId('trade-info').hidden = !active;
+  byId('trade-info').hidden = !active&&!loose;
   const side = t => t.side === 'long' ? '多' : t.side === 'short' ? '空' : '—';
-  setText(byId('trade-title'), active ? '开' + side(active) + ' · ' + (active.exit_reason ?? '已平仓') : '');
+  const eventTitle=event?.kind==='veto'?'否决点详情':event?.order_status==='pending'?'待成交挂单':'标记详情';
+  setText(byId('trade-title'), active ? '开' + side(active) + ' · ' + (active.exit_reason ?? '已平仓') : loose?eventTitle:'');
   const levels = active ? [['止损',active.stop_price],['保本',active.breakeven_price],['目标',active.target_price]] : [];
-  setText(byId('trade-prices'), levels.filter(([,v])=>Number.isFinite(v)).map(([k,v])=>k+' '+price(v)).join(' · '));
+  const details=levels.filter(([,v])=>Number.isFinite(v)).map(([k,v])=>k+' '+orderPrice(v,orderDigits));
+  if(loose || (active&&event?.trade_id===active.id)) details.push(eventDetail(event));
+  setText(byId('trade-prices'), details.join(' · '));
   const rows = trades.slice().reverse().map(t => ({
     id: t.id, entry: t.entry_time,
     head: stamp(t.entry_time) + ' ' + side(t) + ' ' + price(t.entry_price),
@@ -932,7 +950,7 @@ function tradeHistory() {
       const button = element('button', '');
       button.setAttribute('aria-current', String(row.id === tradeId));
       button.append(element('strong', row.head), element('div', row.detail));
-      button.onclick = () => { tradeId = row.id; range(row.entry); tradeHistory(); };
+      button.onclick = () => { tradeId = row.id; selectedRegistryMarker=null; markerCycle=null; range(row.entry); tradeHistory(); };
       return button;
     }));
   }
@@ -942,13 +960,15 @@ function inspectRegistryMarker(marker) {
   selected = null;
   selectedRegistryMarker = marker.id;
   byId('evidence').hidden = byId('review').hidden = true;
-  setText(byId('selected'), marker.label + ' ' + price(marker.price));
+  setText(byId('selected'), (marker.label??'标记详情') + ' ' + orderPrice(marker.price,orderDigits));
   byId('selected').className = '';
   for (const id of ['follow','momentum','divergence']) setText(byId(id),'');
-  setText(byId('explanation'), stamp(marker.time) + ' · ' + (marker.detail ?? marker.label));
+  setText(byId('explanation'), eventDetail(marker));
   drawDivergence();
   drawAlerts();
-  inspector.open = byId('chart-details').open = true;
+  if (!data?.strategy?.drawer) {
+    inspector.open = byId('chart-details').open = true;
+  }
 }
 
 function newestMarker(alerts) {
@@ -972,6 +992,11 @@ function display(result) {
   bars = result.candles.map(([time, open, high, low, close, volume]) =>
     ({ time, open, high, low, close, volume }));
   barsByTime = new Map(bars.map(b => [b.time, b]));
+  orderDigits = Number.isInteger(result.price_decimals) && result.price_decimals>=0 && result.price_decimals<=12
+    ? result.price_decimals : candlePriceDigits(bars);
+  quantEventsByTime = indexQuantMarkers(result.strategy,result.seconds);
+  quantMarkersById = new Map(result.strategy.markers.map(m=>[m.id,m]));
+  quantTradesById = new Map((result.strategy.drawer?.trades??[]).map(t=>[t.id,t]));
   result.boll = preferences.markers ? bollingerStudy(bars, result.closed_through, result.seconds) : null;
   const closes = preferences.markers ? freshCloses(data, result, 'boll') : [];
   const risks = watching() && live ? freshBandRisks(data, result, observed) : [];
@@ -1345,7 +1370,7 @@ function renderStrategyControls(controls) {
       button.setAttribute('aria-pressed',String(chanLayers[control.id]));
       syncLayerLegend();
       tip.hidden=true;
-      if (data) updateSelection();
+      if (data) { updateSelection(); readout(); }
     };
     (control.group==='more'?more:main).push(button);
   }
@@ -1637,6 +1662,11 @@ function changeMarket(locate = false) {
   renderLab();
   bars = [];
   barsByTime.clear();
+  orderDigits=null;
+  quantEventsByTime.clear();
+  quantTradesById.clear();
+  quantMarkersById.clear();
+  markerCycle=null;
   readings.clear();
   indicatorCache.clear();
   byId('values').replaceChildren();
@@ -1659,25 +1689,33 @@ function changeMarket(locate = false) {
 }
 chart.timeScale().subscribeVisibleTimeRangeChange(updateQuantSummary);
 function hitAt(point) {
-  if (!point) return;
-  return hits.findLast(h => Math.hypot(h.x-point.x,h.y-point.y) <= 9);
+  return hitRegistryAt(hits,point);
 }
 chart.subscribeCrosshairMove(({time, point}) => {
   hover = time;
   readout();
   const hit = hitAt(point);
-  tip.hidden = !hit;
-  if (!hit) return;
-  tip.textContent = hit.title;
+  const markers = eventMembers(hit,time);
+  tip.hidden = !point || !markers.length;
+  if (tip.hidden) return;
+  tip.textContent = eventsDetail(markers);
   tip.style.left = Math.max(0,Math.min(point.x+10,byId('chart').clientWidth-tip.offsetWidth-6))+'px';
   tip.style.top = Math.max(0,point.y-tip.offsetHeight-10)+'px';
 });
 chart.subscribeClick(event => {
   const hit = hitAt(event.point);
-  if (hit?.tradeId != null && data?.strategy?.drawer) {
-    tradeId=hit.tradeId;tradeHistory();byId('strategy-drawer').open=true;return;
+  const markers = eventMembers(hit,event.time);
+  const marker = markerHitChoice(markers,selectedRegistryMarker);
+  if (marker) {
+    markerCycle={anchor:markers[0].id,ids:markers.map(m=>m.id)};
+    if (data?.strategy?.drawer) {
+      tradeId=marker.trade_id;
+      inspectRegistryMarker(marker);
+      tradeHistory();
+      byId('strategy-drawer').open=true;
+    } else inspectRegistryMarker(marker);
+    return;
   }
-  if (hit?.marker) { inspectRegistryMarker(hit.marker); return; }
   const matches = markersAt(visibleAlerts().concat(liveIndicatorAlerts()), event.time, !reviewing() && chanLayers.confirm);
   const prior = selectedWarning();
   if (!matches.length && prior && prior.time === event.time) {

@@ -11,7 +11,7 @@ from numbers import Integral
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from freqtrade.rpc.strategy_replay import trade_overlay
+from freqtrade.rpc.strategy_replay import trade_overlay, transaction_fields
 from freqtrade.strategy.chan_structure import SECONDS
 
 
@@ -206,6 +206,8 @@ def _render_window(data, ctx, key, title, assumptions, step, left, right):
             entry_time=t["entry_time"],
             exit_time=t["exit_time"],
             entry_price=t["entry_price"],
+            entry_order_type="limit" if key.startswith("funding_reversal_") else "market",
+            exit_order_type="market",
             exit_price=t["exit_price"],
             exit_reason=t["exit_reason"],
             pnl_pct=100 * t["net"] / t["notional"],
@@ -241,6 +243,12 @@ def _render_window(data, ctx, key, title, assumptions, step, left, right):
                         control="trades",
                         time=bucket(raw["partial_time"]),
                         price=raw["partial_price"],
+                        **transaction_fields(
+                            raw["side"],
+                            "exit",
+                            order_type="limit" if key.startswith("funding_reversal_") else None,
+                            limit_price=raw["partial_price"],
+                        ),
                     )
                 )
     for line in overlay["lines"]:

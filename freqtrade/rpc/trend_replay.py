@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pandas as pd
 
-from freqtrade.rpc.strategy_replay import trade_overlay
+from freqtrade.rpc.strategy_replay import trade_overlay, transaction_fields
 from freqtrade.strategy.chan_structure import SECONDS
 from freqtrade.strategy.price_action import WARMUP
 from freqtrade.strategy.trend_breakout import TREND_HORIZON_HOURS, trend_frame
@@ -70,10 +70,15 @@ def trend_overlay(ctx):
     prepared = prepare_from_frame(market, ctx.symbol, ctx.timeframe, "trend", frame, hours, 2.5)
     params = CandidateParams()
     result = replay_candidates([prepared], start, end, ctx.cost_tier, params=params)
-    return _chart_result(result, params, ctx.timeframe, assumptions)
+    # The signal tape carries the posted limit separately from the potentially
+    # improved opening fill. This is the original price, not a fitted candle label.
+    entry_limits = {
+        (sig[0], "long" if sig[2] > 0 else "short"): float(sig[3]) for sig in prepared.signals
+    }
+    return _chart_result(result, params, ctx.timeframe, assumptions, entry_limits=entry_limits)
 
 
-def _chart_result(result, params, timeframe, assumptions):
+def _chart_result(result, params, timeframe, assumptions, *, entry_limits=None):
     labels = {"stop": "止损", "trail": "跟踪止损", "opposite": "趋势退出", "time_limit": "超时平仓"}
 
     trades = []
@@ -88,6 +93,13 @@ def _chart_result(result, params, timeframe, assumptions):
                 entry_time=row["entry_time"],
                 exit_time=row["exit_time"],
                 entry_price=entry,
+                entry_order_type="limit",
+                **(
+                    {"entry_limit_price": entry_limits[(row["entry_time"], row["side"])]}
+                    if entry_limits is not None and (row["entry_time"], row["side"]) in entry_limits
+                    else {}
+                ),
+                exit_order_type="market",
                 exit_price=row["exit_price"],  # quantity-weighted; actual exit marker is separate
                 stop_price=stop,
                 target_price=entry + direction * abs(entry - stop) * params.tp_r,
@@ -130,6 +142,9 @@ def _chart_result(result, params, timeframe, assumptions):
                     control="trades",
                     time=row["partial_time"] // step * step,
                     price=row["partial_price"],
+                    **transaction_fields(
+                        row["side"], "exit", order_type="limit", limit_price=row["partial_price"]
+                    ),
                 )
             )
     for line in overlay["lines"]:

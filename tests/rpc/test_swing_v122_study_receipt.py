@@ -84,6 +84,17 @@ class StudyReceiptTests(TestCase):
                 self.assertEqual(out["drawer"]["trades"][0]["pnl_pct"], 4)
                 self.assertEqual(out["drawer"]["trades"][0]["exit_price"], 48.5)
                 self.assertEqual([m["price"] for m in out["markers"]], [49.5, 48, 49])
+                entry, exit_, partial = out["markers"]
+                self.assertEqual([m["order_side"] for m in out["markers"]], ["sell", "buy", "buy"])
+                self.assertEqual(exit_["order_type"], "market")
+                # The receipt never stored the originally posted entry limit.
+                self.assertNotIn("limit_price", entry)
+                if strategy == "funding_reversal":
+                    self.assertEqual(entry["order_type"], "limit")
+                    self.assertEqual((partial["order_type"], partial["limit_price"]), ("limit", 49))
+                else:
+                    self.assertEqual(entry["order_type"], "market")
+                    self.assertNotIn("order_type", partial)
                 self.assertTrue(
                     all(m["time"] % study_receipt.SECONDS[tf] == 0 for m in out["markers"])
                 )

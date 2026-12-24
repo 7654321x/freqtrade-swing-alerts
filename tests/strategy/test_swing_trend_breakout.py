@@ -157,9 +157,19 @@ class TrendSignals(TestCase):
             ],
             "equity": pd.Series([1000.0, 950.0, 1090.0, 1055.0]),
         }
-        overlay = _chart_result(result, CandidateParams(), "15m", "")
+        overlay = _chart_result(
+            result, CandidateParams(), "15m", "", entry_limits={(step, "long"): 101.25}
+        )
         by_id = {m["id"].split(":")[-1]: m for m in overlay["markers"]}
         self.assertEqual((by_id["partial"]["time"], by_id["partial"]["price"]), (1800, 109.0))
+        self.assertEqual(by_id["entry"]["price"], 100)
+        self.assertEqual(by_id["entry"]["limit_price"], 101.25)
+        self.assertEqual(by_id["entry"]["order_side"], "buy")
+        self.assertEqual(by_id["partial"]["order_side"], "sell")
+        self.assertEqual(by_id["partial"]["limit_price"], 109.0)
+        self.assertEqual(by_id["exit"]["order_type"], "market")
+        self.assertEqual(by_id["exit"]["order_side"], "sell")
+        self.assertNotIn("limit_price", by_id["exit"])
         self.assertEqual((by_id["exit"]["time"], by_id["exit"]["price"]), (2700, 103.0))
         self.assertEqual(overlay["drawer"]["trades"][0]["exit_price"], 106.0)
         self.assertEqual(overlay["drawer"]["trades"][0]["exit_time"], 3599)

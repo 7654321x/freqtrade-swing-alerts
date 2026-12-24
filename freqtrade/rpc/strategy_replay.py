@@ -3,6 +3,8 @@
 """Read-only chart adapters. An OHLC simulation is not an exchange or native bot result."""
 
 from datetime import timedelta
+from math import isfinite
+from numbers import Real
 from types import SimpleNamespace
 
 import pandas as pd
@@ -14,6 +16,33 @@ from freqtrade.strategy.swing_5m_core import COSTS, NOTIONAL, WALLET
 from freqtrade.strategy.swing_entries import mark_swings
 from user_data.strategies.RuleBacktestStrategy import RuleBacktestStrategy
 from user_data.strategies.Swing4hPaper import Swing4hPaper
+
+
+def transaction_fields(side, kind, *, order_type=None, limit_price=None):
+    """Display metadata for simulated transactions, not exchange order claims.
+
+    The original side is the position direction. A close (including a partial
+    close) executes in the opposite direction. Pre-trade vetoes remain vetoes
+    rather than submitted orders. Unknown order types/prices are not inferred.
+    """
+    if side not in ("long", "short") or kind not in ("entry", "exit", "veto"):
+        raise ValueError("Unknown transaction direction")
+    buying = (side == "short") if kind == "exit" else (side == "long")
+    out = dict(
+        order_side="buy" if buying else "sell",
+        order_status="vetoed" if kind == "veto" else "filled",
+    )
+    if order_type in ("limit", "market"):
+        out["order_type"] = order_type
+        if (
+            order_type == "limit"
+            and isinstance(limit_price, Real)
+            and not isinstance(limit_price, bool)
+            and isfinite(limit_price)
+            and limit_price > 0
+        ):
+            out["limit_price"] = float(limit_price)
+    return out
 
 
 def trade_overlay(trades, vetoed=(), *, title, assumptions, message="", available=True):
@@ -34,6 +63,12 @@ def trade_overlay(trades, vetoed=(), *, title, assumptions, message="", availabl
                     control="trades",
                     time=trade[kind + "_time"],
                     price=trade[kind + "_price"],
+                    **transaction_fields(
+                        side,
+                        kind,
+                        order_type=trade.get(kind + "_order_type"),
+                        limit_price=trade.get(kind + "_limit_price"),
+                    ),
                 )
             )
         lines.append(
@@ -77,6 +112,12 @@ def trade_overlay(trades, vetoed=(), *, title, assumptions, message="", availabl
                 kind="veto",
                 control="vetoed",
                 **{k: event[k] for k in ("time", "price", "label", "side")},
+                **transaction_fields(
+                    event["side"],
+                    "veto",
+                    order_type=event.get("order_type"),
+                    limit_price=event.get("limit_price"),
+                ),
             )
         )
     equity = peak = 100.0
@@ -147,6 +188,7 @@ def _closed_replay(
                 side="short" if short else "long",
                 entry_time=ts,
                 entry_price=float(open_),
+                entry_order_type="market",  # this adapter executes at the next open
                 stop_price=float(open_ * (1 - sign * stop)),
                 target_price=float(open_ * (1 + sign * roi)) if roi else None,
             )
@@ -178,6 +220,9 @@ def _closed_replay(
                 exit_time=ts,
                 exit_price=float(rate),
                 exit_reason=reason,
+                # Stops/gaps/signal-time exits use market-style prices. A ROI trigger
+                # alone is not evidence that a limit order was posted.
+                **({"exit_order_type": "market"} if reason != "止盈" else {}),
                 pnl_pct=float(100 * net / stake),
                 wallet_pct=float(100 * net / wallet),
             )

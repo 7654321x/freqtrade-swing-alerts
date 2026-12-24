@@ -34,6 +34,11 @@ class ChartMarker(TypedDict):
     label: str
     control: NotRequired[str]
     trade_id: NotRequired[str]
+    # Position side remains long/short for compatibility; order_side is the actual action.
+    order_side: NotRequired[Literal["buy", "sell"]]
+    order_status: NotRequired[Literal["filled", "vetoed", "pending"]]
+    order_type: NotRequired[Literal["limit", "market"]]
+    limit_price: NotRequired[float]
 
 
 class ChartLine(TypedDict):
@@ -70,6 +75,10 @@ class ChartTrade(TypedDict):
     exit_price: float
     exit_reason: str
     pnl_pct: float  # percentage points; trade return, not portfolio return
+    entry_order_type: NotRequired[Literal["limit", "market"]]
+    entry_limit_price: NotRequired[float]
+    exit_order_type: NotRequired[Literal["limit", "market"]]
+    exit_limit_price: NotRequired[float]
 
 
 class ChartSummary(TypedDict):
@@ -279,7 +288,7 @@ def chan(ctx):
     "量化策略",
     "5m",
     ["5m"],
-    [*BASE_CONTROLS, _control("vetoed", "否决点")],
+    [*BASE_CONTROLS, _control("vetoed", "否决点", False)],
 )
 def five_minute(ctx):
     result = build_quant_5m_overlay(ctx.bars, ctx.hourly(), ctx.as_of, cost_tier=ctx.cost_tier)
