@@ -1,7 +1,9 @@
 """Read-only Binance USD-M price action monitor, shared by FreqUI and the local viewer."""
 
 import logging
-from math import isfinite
+import re
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -16,9 +18,17 @@ from freqtrade.rpc.api_server.deps import get_rpc_optional
 from freqtrade.rpc.chan_market import chan_snapshot, structure_snapshot
 from freqtrade.rpc.rpc import RPC
 from freqtrade.rpc.swing_annotations import is_swing_market
+from freqtrade.rpc.swing_market_data import (
+    InvalidCandleSequence,
+    PublicWindow,
+    live_klines,
+    market_values,
+    public_tickers,
+)
 from freqtrade.rpc.swing_research import research_snapshot
 from freqtrade.strategy.chan_structure import SECONDS
 from freqtrade.strategy.price_action import BAR, WARMUP, price_action_snapshot
+from freqtrade.strategy.swing_5m_core import CostTier
 from freqtrade.strategy.swing_entries import top_short_events
 from freqtrade.util import dt_now
 
@@ -52,31 +62,24 @@ def viewer_asset(asset: str):
     return FileResponse(DIRECTORY / asset, media_type=files[asset])
 
 
-def public_klines(symbol: str, limit: int = 499, *, timeframe: str = "4h") -> list:
+def public_klines(
+    symbol: str, limit: int = 499, *, timeframe: str = "4h", closed_only: bool = False
+) -> list:
     # Do not load a bot config, private exchange client, keys or balances.
-    return ccxt.binanceusdm({"timeout": 10000}).fapiPublicGetKlines(
-        {"symbol": symbol, "interval": timeframe, "limit": limit}
-    )
+    return live_klines.latest(symbol, limit, timeframe, closed_only=closed_only)
 
 
 def validated_market_bars(
     symbol: str, rows: list, now: pd.Timestamp, timeframe: str
 ) -> pd.DataFrame:
     # The next open proves the prior bar is complete even near a clock boundary.
-    values = [[int(row[0]), *map(float, row[1:6])] for row in rows]
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
-    step = SECONDS[timeframe] * 1000
-    if len(values) < WARMUP + 2:
+    if len(rows) < WARMUP + 2:
         raise HTTPException(422, "当前周期的 K 线历史不足。暂时无法判断。")
-    for i, (ts, o, h, low, c, volume) in enumerate(values):
-        if (
-            ts % step
-            or (i and ts - values[i - 1][0] != step)
-            or not all(map(isfinite, (o, h, low, c, volume)))
-            or volume < 0
-            or not 0 < low <= min(o, c) <= max(o, c) <= h
-        ):
-            raise HTTPException(503, "K 线不连续或价格异常。已暂停提醒。")
+    try:
+        values = market_values(rows, SECONDS[timeframe] * 1000)
+    except InvalidCandleSequence as error:
+        raise HTTPException(503, "K 线不连续或价格异常。已暂停提醒。") from error
     bars = ohlcv_to_dataframe(
         values,
         timeframe,
@@ -99,6 +102,25 @@ def chart_candles(bars: pd.DataFrame) -> list:
     ]
 
 
+@lru_cache(maxsize=32)
+def _closed_tile(closed_rows, through, timeframe, structure, stroke_mode):
+    # A tile depends only on the closed history. Use actual values, not just timestamps:
+    # if a source corrects any candle the result is recomputed, even within one interval.
+    closed = pd.DataFrame(closed_rows, columns=["date", "open", "high", "low", "close", "volume"])
+    interval = pd.Timedelta(seconds=SECONDS[timeframe])
+    signals, _ = price_action_snapshot(closed, as_of=through, interval=interval)
+    result = {
+        "top_shorts": top_short_events(
+            closed, signals, as_of=through, interval=interval, latest_only=True
+        )
+    }
+    if structure:
+        result.update(
+            chan_snapshot(closed, timeframe, through, stroke_mode=stroke_mode, summary_only=True)
+        )
+    return result
+
+
 def snapshot(
     symbol: str,
     rows: list,
@@ -110,32 +132,39 @@ def snapshot(
     short_only: bool = False,
     quant: bool = False,
     stroke_mode: Literal["new", "classic"] = "new",
+    cost_tier: CostTier = "mixed",
 ) -> dict:
     bars = validated_market_bars(symbol, rows, now, timeframe)
+    if isinstance(rows, PublicWindow):
+        # Validate freshness against the actual clock first; a cache hit is not a new observation.
+        now = min(now, pd.Timestamp(rows.fetched_at, unit="s", tz="UTC"))
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
     current = bars.date.iloc[-1]
-    signals, pending = price_action_snapshot(bars, as_of=now, interval=interval)
-    shorts = top_short_events(bars, signals, as_of=now, interval=interval)
     base = {
         "symbol": symbol,
         "timeframe": timeframe,
         "seconds": SECONDS[timeframe],
         "as_of": int(now.timestamp()),
         "closed_through": int(current.timestamp()),
-        "top_shorts": shorts[-1:] if short_only else shorts,
     }
     # The other four summary tiles need no sub-bars, oscillators or raw history.
     if short_only:
-        if structure:
-            chan = chan_snapshot(bars, timeframe, now, stroke_mode=stroke_mode)
-            base.update(chan_signals=chan["chan_signals"][-1:], chan_position=chan["chan_position"])
-        return base
+        closed_rows = tuple(bars.iloc[:-1].itertuples(index=False, name=None))
+        return {
+            **base,
+            **deepcopy(_closed_tile(closed_rows, current, timeframe, structure, stroke_mode)),
+        }
+    signals, pending = price_action_snapshot(bars, as_of=now, interval=interval)
+    shorts = top_short_events(bars, signals, as_of=now, interval=interval)
+    base["top_shorts"] = shorts
     if quant:
         if timeframe == "5m":
             from freqtrade.rpc.quant_overlay import build_quant_5m_overlay
 
-            hourly = validated_market_bars(symbol, public_klines(symbol, timeframe="1h"), now, "1h")
-            base["quant_overlay"] = build_quant_5m_overlay(bars, hourly, now)
+            hourly = validated_market_bars(
+                symbol, public_klines(symbol, timeframe="1h", closed_only=True), now, "1h"
+            )
+            base["quant_overlay"] = build_quant_5m_overlay(bars, hourly, now, cost_tier=cost_tier)
         else:
             base["quant_overlay"] = {"supported": False, "message": "量化复盘仅支持 5m 周期"}
     preview = None
@@ -187,10 +216,11 @@ def monitor_snapshot(
     short_only: bool = False,
     quant: bool = False,
     stroke_mode: Literal["new", "classic"] = "new",
+    cost_tier: CostTier = "mixed",
 ) -> dict:
     """Use the paper bot's actual closed candles. Only fetch the live bar separately."""
     if timeframe != "4h":
-        rows = public_klines(symbol, timeframe=timeframe)
+        rows = public_klines(symbol, timeframe=timeframe, closed_only=short_only)
         return snapshot(
             symbol,
             rows,
@@ -200,6 +230,7 @@ def monitor_snapshot(
             breaches=breaches,
             short_only=short_only,
             quant=quant,
+            cost_tier=cost_tier,
             stroke_mode=stroke_mode,
         )
     pair = symbol.removesuffix("USDT") + "/USDT:USDT"
@@ -213,12 +244,13 @@ def monitor_snapshot(
     ):
         return snapshot(
             symbol,
-            public_klines(symbol),
+            public_klines(symbol, closed_only=short_only),
             pd.Timestamp(dt_now()),
             structure=structure,
             breaches=breaches,
             short_only=short_only,
             quant=quant,
+            cost_tier=cost_tier,
             stroke_mode=stroke_mode,
         )
 
@@ -234,14 +266,16 @@ def monitor_snapshot(
     ]
     if int(live[0][0]) != rows[-1][0] or list(map(float, live[0][1:5])) != rows[-1][1:5]:
         raise HTTPException(503, "机器人与币安最近收盘行情不一致。已暂停提醒。")
+    combined = [*rows, live[-1]]
     result = snapshot(
         symbol,
-        [*rows, live[-1]],
+        PublicWindow(combined, live.fetched_at) if isinstance(live, PublicWindow) else combined,
         now,
         structure=structure,
         breaches=breaches,
         short_only=short_only,
         quant=quant,
+        cost_tier=cost_tier,
         stroke_mode=stroke_mode,
     )
     result["paper_bot"] = {
@@ -263,6 +297,7 @@ def swing_alerts(
     short_only: bool = False,
     quant: bool = False,
     stroke_mode: Literal["new", "classic"] = "new",
+    cost_tier: CostTier = "mixed",
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
@@ -274,6 +309,7 @@ def swing_alerts(
             breaches=breaches,
             short_only=short_only,
             quant=quant,
+            cost_tier=cost_tier,
             stroke_mode=stroke_mode,
         )
     except ccxt.BadSymbol as error:
@@ -281,3 +317,32 @@ def swing_alerts(
     except (ccxt.BaseError, ValueError, TypeError, IndexError) as error:
         logger.warning("%s candles unavailable for %s: %s", timeframe, symbol, error)
         raise HTTPException(502, "未能获取有效的币安行情。稍后自动重试。") from error
+
+
+@router.get("/swing-alerts/watchlist")
+def swing_watchlist(response: Response, symbols: Annotated[str, Query(max_length=2500)] = ""):
+    response.headers["Cache-Control"] = "no-store"
+    requested = list(
+        dict.fromkeys(
+            sym
+            for token in symbols.split(",")
+            if re.fullmatch(r"[A-Z0-9]{1,20}USDT", sym := token.strip().upper())
+        )
+    )
+    if not requested:
+        raise HTTPException(400, "请提供有效的 USDT 合约代码列表。")
+    try:
+        observed, batch = public_tickers.latest()
+    except (ccxt.BaseError, ValueError) as error:
+        logger.warning("Public USD-M ticker batch unavailable: %s", error)
+        raise HTTPException(502, "未能获取币安自选行情。稍后自动重试。") from error
+    if not any(symbol in batch for symbol in requested):
+        raise HTTPException(400, "币安本次行情中未找到任何指定的 USDT 合约。")
+    fields = ("last", "change", "change_pct", "quote_volume")
+    return {
+        "updated_at": observed,
+        "items": [
+            {"symbol": symbol, **dict(zip(fields, batch.get(symbol, (None,) * 4), strict=True))}
+            for symbol in requested
+        ],
+    }

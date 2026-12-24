@@ -1,15 +1,17 @@
 """Five-minute Binance USD-M paper strategy. Never enable live trading."""
 
 import logging
-from datetime import datetime
-from math import isfinite
+from copy import copy
+from datetime import UTC, datetime
+from math import isclose, isfinite
 
 import pandas as pd
 from pandas import DataFrame
+from sqlalchemy import and_, bindparam, func, or_, select
 
 from freqtrade.enums import RunMode
 from freqtrade.exceptions import OperationalException
-from freqtrade.persistence import Trade
+from freqtrade.persistence import LocalTrade, Trade
 from freqtrade.strategy import IStrategy, stoploss_from_absolute
 from freqtrade.strategy.swing_5m import (
     HORIZON,
@@ -26,6 +28,23 @@ from freqtrade.util import dt_now
 
 
 logger = logging.getLogger(__name__)
+_CLOSED = (
+    Trade.is_open.is_(False),
+    or_(Trade.close_date <= bindparam("cutoff"), Trade.close_date.is_(None)),
+)
+_SAME_SIDE = (
+    select(func.count(Trade.id))
+    .where(Trade.is_open.is_(True), Trade.is_short == bindparam("short"))
+    .correlate(None)
+    .scalar_subquery()
+)
+_RISK_TOTALS = select(
+    func.count(Trade.id),
+    func.coalesce(func.sum(Trade.id), 0),
+    func.max(Trade.id),
+    func.coalesce(func.sum(Trade.close_profit_abs), 0),
+    _SAME_SIDE,
+).where(*_CLOSED)
 
 
 class Swing5mPaper(IStrategy):
@@ -88,6 +107,7 @@ class Swing5mPaper(IStrategy):
             if type(funds) not in (float, int) or not isfinite(funds) or funds <= 0:
                 raise ValueError("Missing positive dry-run USDT balance")
             self.initial_equity = float(funds)
+            self._risk_source = None
         except ValueError as exc:
             raise OperationalException(str(exc)) from exc
 
@@ -98,7 +118,12 @@ class Swing5mPaper(IStrategy):
         hourly = self.dp.get_pair_dataframe(
             pair=metadata["pair"], timeframe=self.informative_timeframe
         )
-        return indicators(dataframe, hourly, dt_now())
+        as_of = (
+            dt_now()
+            if self.config.get("runmode") in (RunMode.DRY_RUN, RunMode.LIVE)
+            else dataframe.date.iloc[-1]
+        )
+        return indicators(dataframe, hourly, as_of)
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
         return entries(dataframe, self.rules)
@@ -121,6 +146,91 @@ class Swing5mPaper(IStrategy):
         close = float(self._signal(pair, current_time).close)
         return min(close, proposed_rate) if side == "long" else max(close, proposed_rate)
 
+    def _reset_risk(self, source):
+        self._risk_source = source
+        self._risk_book = RiskBook(self.initial_equity, self.rules)
+        self._risk_count = 0
+        self._risk_last = None
+        self._risk_totals = (0, 0, None, 0)
+
+    def _db_closures(self, cutoff, totals):
+        if totals == self._risk_totals:
+            return ()
+        count, id_sum, _, profit = totals
+        _, old_ids, _, old_profit = self._risk_totals
+        criteria = list(_CLOSED)
+        if self._risk_last is not None:
+            date, last_closed_trade_id = self._risk_last
+            date = date.replace(tzinfo=None)
+            criteria.append(
+                or_(
+                    Trade.close_date > date,
+                    and_(Trade.close_date == date, Trade.id > last_closed_trade_id),
+                )
+            )
+
+        def load(filters):
+            query = Trade.get_trades_query(filters, include_orders=False)
+            return Trade.session.scalars(query, {"cutoff": cutoff}).all()
+
+        rows = load(criteria)
+        # A backdated close or a delete-and-replace RPC can leave the count unchanged.
+        if (
+            count <= self._risk_count
+            or len(rows) != count - self._risk_count
+            or sum(t.id for t in rows) != id_sum - old_ids
+            or not isclose(old_profit + sum(t.close_profit_abs for t in rows), profit, abs_tol=1e-9)
+        ):
+            self._reset_risk(self._risk_source)
+            rows = load(list(_CLOSED))
+            if len(rows) != count:
+                raise ValueError("Closed history changed during risk replay")
+        self._risk_totals = totals
+        return rows
+
+    def _entry_risk(self, at, short):
+        """Replay once on startup; settle only new closes in chronological order thereafter."""
+        source = Trade.session.get_bind() if Trade.use_db else LocalTrade.bt_trades
+        if source is not self._risk_source or at < self._risk_at:
+            self._reset_risk(source)
+        self._risk_at = at
+        if Trade.use_db:
+            cutoff = at.astimezone(UTC).replace(tzinfo=None)
+            # One read for both limits; load neither open orders nor old trades.
+            stats = Trade.session.execute(_RISK_TOTALS, {"cutoff": cutoff, "short": short}).one()
+            totals, same_side = stats[:-1], stats[-1]
+            count = totals[0]
+            rows = self._db_closures(cutoff, totals)
+        else:
+            same_side = sum(t.is_short == short for t in Trade.get_trades_proxy(is_open=True))
+            count = len(source)  # Freqtrade appends on close and replaces the list on reset.
+            if count < self._risk_count:
+                self._reset_risk(source)
+            rows = source[self._risk_count :]
+            if self._risk_last is not None and any(
+                self._close_order(row) < self._risk_last for row in rows
+            ):
+                self._reset_risk(source)
+                rows = source
+        for row in sorted(rows, key=self._close_order):
+            date, trade_id = self._close_order(row)
+            if date > at:
+                break
+            self._risk_book.settle(
+                int(date.timestamp()), row.pair, row.close_profit_abs, row.exit_reason
+            )
+            self._risk_last = (date, trade_id)
+            self._risk_count += 1
+        if not Trade.use_db and self._risk_count != count:
+            # A preloaded simulation can include future closes out of append order.
+            # Reconstruct next time; never skip an unconsumed close or use it in advance.
+            self._risk_source = None
+        return self._risk_book, same_side
+
+    @staticmethod
+    def _close_order(row):
+        return row.close_date_utc, row.id
+
     def confirm_trade_entry(
         self,
         pair: str,
@@ -142,17 +252,10 @@ class Swing5mPaper(IStrategy):
             ):
                 return False
             short = side == "short"
-            active = Trade.get_trades_proxy(is_open=True)
-            same = sum(t.is_short == short for t in active)
-            # Reconstruct the latch on restart, including stops on the previous UTC day.
-            book = RiskBook(self.initial_equity, self.rules)
-            closed = Trade.get_trades_proxy(is_open=False)
             now = int(current_time.timestamp())
-            for item in sorted(closed, key=lambda t: t.close_date_utc):
-                stamp = int(item.close_date_utc.timestamp())
-                if stamp <= now:
-                    book.settle(stamp, item.pair, item.close_profit_abs, item.exit_reason)
-            reason = book.block(now, pair, same)
+            book, same = self._entry_risk(current_time, short)
+            # block advances the UTC day; do not advance the settlement cursor's ledger.
+            reason = copy(book).block(now, pair, same)
             if reason:
                 logger.info("5m entry skipped %s (%s)", pair, reason)
                 return False
@@ -161,6 +264,7 @@ class Swing5mPaper(IStrategy):
             space = (rate - target) / rate if short else (target - rate) / rate
             return bool(signal[f"enter_{side}"] == 1 and space >= self.rules.min_space)
         except Exception as exc:
+            self._risk_source = None  # Reconstruct after a failed or partial replay.
             logger.warning("5m entry skipped %s (%s)", pair, type(exc).__name__)
             return False
 
@@ -196,8 +300,12 @@ class Swing5mPaper(IStrategy):
 
     def custom_roi(self, pair, trade, current_time, trade_duration, entry_tag, side, **kwargs):
         # Translate the fixed target price to Freqtrade's fee-adjusted ROI.
-        target = self._levels(pair, trade)[-1]
-        return trade.calc_profit_ratio(target)
+        try:
+            target = self._levels(pair, trade)[-1]
+            return trade.calc_profit_ratio(target)
+        except Exception as exc:
+            logger.warning("Skipping 5m custom ROI %s (%s)", pair, type(exc).__name__)
+            return None
 
     def custom_exit(self, pair, trade, current_time, current_rate, current_profit, **kwargs):
         if current_time - trade.open_date_utc >= HORIZON * STEP:

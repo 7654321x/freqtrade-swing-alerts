@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from freqtrade.strategy.chan_momentum import Momentum
+from freqtrade.strategy.chan_momentum import Momentum, macd_lines, macd_points
 from freqtrade.strategy.chan_price import BOTTOM, TOP, Pivot, fractals, overlap
 from freqtrade.strategy.price_action import LOOKBACK, WARMUP, validated_bars
 
@@ -218,7 +218,7 @@ def chan_chart(candles, timeframe, *, as_of, lower_means=None, breaches: bool = 
     return chart
 
 
-def _evaluate(candles, timeframe, as_of, lower_means, chart):
+def _closed_segments(candles, timeframe, as_of):
     if timeframe not in LOWER:
         raise ValueError("Unsupported structure timeframe")
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
@@ -226,10 +226,25 @@ def _evaluate(candles, timeframe, as_of, lower_means, chart):
     if "volume" in bars:
         bars = bars.loc[bars.volume.gt(0) & np.isfinite(bars.volume)]
     groups = bars.date.diff().ne(interval).cumsum()
-    events = []
     for _, group in bars.groupby(groups, sort=False):
         if len(group) > WARMUP:
-            events.extend(_segment(group, lower_means or {}, chart))
+            yield group
+
+
+def chan_macd(candles, timeframe, as_of):
+    """Same confirmed MACD points as chan_chart; no setup/oscillator/chart serialization."""
+    points = []
+    for group in _closed_segments(candles, timeframe, as_of):
+        times = [int(t.timestamp()) for t in group.date]
+        lines = tuple(line.to_numpy() for line in macd_lines(group.close))
+        points.extend(macd_points(times, lines))
+    return points
+
+
+def _evaluate(candles, timeframe, as_of, lower_means, chart):
+    events = []
+    for group in _closed_segments(candles, timeframe, as_of):
+        events.extend(_segment(group, lower_means or {}, chart))
     for event in events:
         event["closed_at"] = event["time"] + SECONDS[timeframe]
     rank = {"watch": 0, "local": 1, "trend": 2}

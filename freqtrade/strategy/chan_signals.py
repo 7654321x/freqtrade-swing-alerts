@@ -6,6 +6,8 @@ from freqtrade.strategy.chan_price import price_structure
 from freqtrade.strategy.swing_factors import closed_atr_series
 
 
+DIVERGENCE_AREA_RATIO_MAX = 0.85
+# Explicit notification whitelist: independent chart observations are not trade alerts.
 KINDS = frozenset(f"{n}{side}" for n in range(1, 4) for side in "SB")
 
 
@@ -67,7 +69,7 @@ def classify(leg, locked, zone, retrace_extreme):
                 ratio = _ratio(leg, entry)
                 dif = leg["dif_extreme"]
                 ref = entry["dif_extreme"]
-                if (ratio is not None and ratio < 1) or (
+                if (ratio is not None and ratio <= DIVERGENCE_AREA_RATIO_MAX) or (
                     dif is not None and ref is not None and sign * (dif - ref) < 0
                 ):
                     leg["area_ratio"] = ratio
@@ -79,7 +81,71 @@ def classify(leg, locked, zone, retrace_extreme):
     return None
 
 
+def _weaker_second_peak(values, mid, after):
+    """Find two observed, same-sign local peaks, counting a plateau as one peak."""
+    first, second = max(values[:mid]), max(values[mid:])
+    if not 0 < second <= DIVERGENCE_AREA_RATIO_MAX * first:
+        return False
+    samples = [(i, v) for i, v in enumerate(values) if not i or v != values[i - 1]]
+    if after is not None and isfinite(after) and after != values[-1]:
+        samples.append((len(values), after))  # confirms an endpoint peak; never a candidate itself
+    peaks = [
+        (i, v)
+        for (_, a), (i, v), (_, b) in zip(samples, samples[1:], samples[2:], strict=False)
+        if a < v > b
+    ]
+    return any(i < mid and v == first for i, v in peaks) and any(
+        i >= mid and v == second for i, v in peaks
+    )
+
+
+def _body_engulfing(leg, prices, sign, seconds):
+    """The immediate confirmation bar must engulf the actual extreme candle's body."""
+    pivot_time = leg["end"]
+    if leg["confirmed_at"] != pivot_time + 2 * seconds:
+        return False
+    _, _, old_o, old_c = prices[pivot_time]
+    _, _, new_o, new_c = prices[pivot_time + seconds]
+    # Reflect bearish and bullish engulfing around zero. A shared edge is valid
+    # only when the other edge expands the real body; dojis never qualify.
+    old_o, old_c, new_o, new_c = (sign * x for x in (old_o, old_c, new_o, new_c))
+    return old_o < old_c and new_o >= old_c and new_c <= old_o and (new_o > old_c or new_c < old_o)
+
+
+def _extreme_evidence(leg, atr, macd, extremes, seconds):
+    """The pivot confirmation close, not the later lock close, must support the reversal."""
+    if not atr or not isfinite(atr) or atr <= 0:
+        return None
+    span = leg["to_price"] - leg["from_price"]
+    if abs(span) < 3.0 * atr:
+        return None
+    sign = 1 if span > 0 else -1
+    if sign * (leg["to_price"] - leg["confirm_price"]) >= 1.2 * atr:
+        return "atr_reversal"
+    pivot, right = leg["end"], leg["end"] + seconds
+    if pivot in extremes and right in extremes and _body_engulfing(leg, extremes, sign, seconds):
+        return "body_engulfing"
+    times = range(leg["start"], leg["end"] + 1, seconds)
+    mid = len(times) // 2
+    if mid < 2 or not all(t in macd for t in times):
+        return None
+    prices = [sign * extremes[t][0 if sign == 1 else 1] for t in times]
+    if max(prices[mid:]) <= max(prices[:mid]):
+        return None
+    next_t = leg["end"] + seconds
+    next_row = macd.get(next_t) if next_t + seconds <= leg["confirmed_at"] else None
+    for col, why in ((2, "hist_divergence"), (0, "dif_divergence")):
+        values = [sign * macd[t][col] for t in times]
+        if not all(isfinite(v) for v in values):
+            continue
+        if _weaker_second_peak(values, mid, sign * next_row[col] if next_row else None):
+            return why
+    return None
+
+
 def compute_chase_and_pullback(side, extreme, confirm_price, closed_atr):
+    if extreme == 0:
+        raise ValueError("extreme must be nonzero")
     delta = extreme - confirm_price
     pct = abs(delta) / extreme
     ratio = (
@@ -94,6 +160,31 @@ def compute_chase_and_pullback(side, extreme, confirm_price, closed_atr):
     )
 
 
+def _locked_extreme_event(leg, prior_gg, prior_dd, close, atr, macd, extremes, seconds):
+    up = leg["to_price"] > leg["from_price"]
+    if leg.get("kind") or (leg["to_price"] <= prior_gg if up else leg["to_price"] >= prior_dd):
+        return None
+    why = _extreme_evidence(leg, atr.get(leg["confirmed_at"]), macd, extremes, seconds)
+    if why is None:
+        return None
+    known = leg["locked_at"]
+    side = "short" if up else "long"
+    return dict(
+        **compute_chase_and_pullback(side, leg["to_price"], close, atr.get(known)),
+        kind="XS" if up else "XB",
+        side=side,
+        pivot_time=leg["end"],
+        extreme=leg["to_price"],
+        pivot_confirmed_at=leg["confirmed_at"],
+        confirmed_at=known,
+        confirm_price=close,
+        invalidation_price=leg["to_price"],
+        extreme_reason=why,
+        area_ratio=None,
+        reference_end=None,
+    )
+
+
 def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new", *, changes=None):
     closed = bars.loc[bars.date + interval <= as_of]
     if "volume" not in closed:
@@ -105,7 +196,7 @@ def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new", *, change
     seconds = int(interval.total_seconds())
     macd = {t: values for t, *values in macd_rows if t + seconds <= as_of.timestamp()}
     extremes = {
-        int(b.date.timestamp()): (b.high, b.low)
+        int(b.date.timestamp()): (b.high, b.low, b.open, b.close)
         for b in bars.itertuples()
         if b.date + interval <= as_of
     }
@@ -161,8 +252,18 @@ def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new", *, change
             )
         )
 
+    def observe_lock(leg, prior_gg, prior_dd, close):
+        event = _locked_extreme_event(leg, prior_gg, prior_dd, close, atr, macd, extremes, seconds)
+        if event:
+            signals.append(event)
+
     geometry = price_structure(
-        bars, interval=interval, as_of=as_of, stroke_mode=stroke_mode, on_stroke=observe
+        bars,
+        interval=interval,
+        as_of=as_of,
+        stroke_mode=stroke_mode,
+        on_stroke=observe,
+        on_lock=observe_lock,
     )
     position = "none"
     if any(level["kind"] == "zg" for level in geometry["key_levels"]):

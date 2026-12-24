@@ -1,7 +1,9 @@
 """Display-only selection. Never rewrite the confirmed event streams."""
 
+from freqtrade.strategy.chan_signals import DIVERGENCE_AREA_RATIO_MAX
 
-def tier(signal, strong_area_cap=0.85):
+
+def tier(signal, strong_area_cap=DIVERGENCE_AREA_RATIO_MAX):
     ratio = signal.get("area_ratio")
     if signal["kind"] in ("2S", "2B", "3S", "3B") or (
         signal["kind"] in ("1S", "1B") and ratio is not None and ratio <= strong_area_cap
@@ -10,7 +12,9 @@ def tier(signal, strong_area_cap=0.85):
     return "B"
 
 
-def select_focus_signals(chan_price, chan_signals, chan_nested, strong_area_cap=0.85):
+def select_focus_signals(
+    chan_price, chan_signals, chan_nested, strong_area_cap=DIVERGENCE_AREA_RATIO_MAX
+):
     best = {}
     strokes = chan_price.get("strokes", [])
     preferred = {"3S_zone", "3B_zone", "top_zone", "bottom_zone"}

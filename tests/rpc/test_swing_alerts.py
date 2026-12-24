@@ -12,6 +12,7 @@ from freqtrade.rpc.api_server import ApiServer
 from freqtrade.rpc.api_server.deps import get_api_config, get_rpc_optional
 from freqtrade.rpc.api_server.swing_alerts import public_klines
 from freqtrade.rpc.swing_annotations import swing_annotations
+from freqtrade.rpc.swing_market_data import PublicKlines, _public_exchange
 from freqtrade.strategy.chan_structure import LOWER, SECONDS
 from freqtrade.strategy.price_action import BAR, WARMUP
 from swing_viewer import app, create_app
@@ -186,7 +187,7 @@ class SwingApiTests(TestCase):
             patch(f"{SCOPE}.dt_now", return_value=now),
         ):
             response = self.client.get(URL)
-            get.assert_called_once_with("ETHUSDT")
+            get.assert_called_once_with("ETHUSDT", closed_only=False)
             self.assertEqual(response.headers["cache-control"], "no-store")
             result = response.json()
             self.assertEqual(len(result["alerts"]), 1)
@@ -264,7 +265,7 @@ class SwingApiTests(TestCase):
                 result = self.client.get(URL, params={"symbol": symbol}).json()
                 provider.assert_not_called()
                 self.assertNotIn("paper_bot", result)
-                get.assert_called_with(symbol)
+                get.assert_called_with(symbol, closed_only=False)
 
     def test_invalid_symbol_network_failure_stale_or_missing_bars(self):
         with patch(f"{SCOPE}.public_klines", side_effect=ccxt.RequestTimeout()) as get:
@@ -320,7 +321,12 @@ class SwingApiTests(TestCase):
             self.assertEqual(client.get(URL, headers=headers).status_code, 200)
 
     def test_public_klines_contract(self):
-        with patch(f"{SCOPE}.ccxt.binanceusdm") as factory:
+        _public_exchange.cache_clear()
+        self.addCleanup(_public_exchange.cache_clear)
+        with (
+            patch("freqtrade.rpc.swing_market_data.ccxt.binanceusdm") as factory,
+            patch(f"{SCOPE}.live_klines", PublicKlines()),
+        ):
             public_klines("BTCUSDT")
             factory.assert_called_once_with({"timeout": 10000})
             factory.return_value.fapiPublicGetKlines.assert_called_once_with(

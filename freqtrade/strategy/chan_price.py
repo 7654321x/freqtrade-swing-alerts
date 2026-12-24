@@ -175,7 +175,7 @@ def build_key_levels(zones, locked):
         levels.append(
             dict(
                 kind="last_top" if up else "last_bottom",
-                label="前高" if up else "前低",
+                label="鍓嶉珮" if up else "鍓嶄綆",
                 price=leg["to_price"],
                 since=leg["locked_at"],
             )
@@ -234,13 +234,16 @@ def price_structure(
     as_of: pd.Timestamp,
     stroke_mode="new",
     on_stroke=None,
+    on_lock=None,
 ) -> dict:
-    """Emit each accepted tail immediately, before a later extension can replace it."""
+    """Emit provisional tails on observation; notify locks before the leg can alter its zone."""
     if stroke_mode not in ("classic", "new"):
         raise ValueError("Unsupported stroke mode")
     bars = validated_bars(candles, last_open=as_of - interval, interval=interval)
     events, strokes, zones, levels = [], [], [], []
     seconds = int(interval.total_seconds())
+    # Only confirmed zones contribute. Track extrema as each zone grows, even across gaps.
+    prior_gg, prior_dd = float("-inf"), float("inf")
     for _, group in bars.groupby(bars.date.diff().ne(interval).cumsum(), sort=False):
         times = [int(date.timestamp()) for date in group.date]
         closes = group.close.to_numpy()
@@ -265,10 +268,16 @@ def price_structure(
             continuous = run.add(point, stroke_mode)
             if tail and (not continuous or len(run.ends) > count):
                 tail["locked_at"] = known
+                if on_lock:
+                    on_lock(tail, prior_gg, prior_dd, event["price"])
                 locked.append(tail)
                 start = _extend_zone(locked, local_zones, start)
+                if local_zones:
+                    prior_gg = max(prior_gg, local_zones[-1]["gg"])
+                    prior_dd = min(prior_dd, local_zones[-1]["dd"])
                 tail = None
             if not continuous:
+                levels = build_key_levels(local_zones, locked) or levels
                 strokes.extend(locked)
                 zones.extend(local_zones)
                 locked, local_zones, start = [], [], 0
@@ -291,7 +300,7 @@ def price_structure(
             )
             if on_stroke:
                 on_stroke(tail, locked, local_zones[-1] if local_zones else None)
-        levels = build_key_levels(local_zones, locked)
+        levels = build_key_levels(local_zones, locked) or levels
         strokes.extend(locked)
         if tail:
             strokes.append(tail)

@@ -138,7 +138,7 @@ class FiveMinuteStudyTests(TestCase):
                 pair=s.pair,
             )
 
-        with patch.object(replay, "limit_outcome", side_effect=fill):
+        with patch("freqtrade.strategy.swing_5m_core.limit_outcome", side_effect=fill):
             trades, skips = portfolio(
                 signals, {s.pair: None for s in signals}, COSTS["mixed"], Rules()
             )

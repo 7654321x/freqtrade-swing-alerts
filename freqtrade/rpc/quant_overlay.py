@@ -3,8 +3,15 @@
 import numpy as np
 
 from freqtrade.strategy.swing_5m import HOUR, STEP, Rules, entries, exits, indicators, levels
-from scripts.swing_study.five_minute import COSTS, WALLET, Path, Signal, portfolio
-from scripts.swing_study.replay import NOTIONAL
+from freqtrade.strategy.swing_5m_core import (
+    COSTS,
+    NOTIONAL,
+    WALLET,
+    CostTier,
+    Path,
+    Signal,
+    portfolio,
+)
 
 
 REASONS = {
@@ -27,7 +34,10 @@ EXITS = {
 }
 
 
-def build_quant_5m_overlay(bars_5m, bars_1h, as_of, rules=None):
+def build_quant_5m_overlay(bars_5m, bars_1h, as_of, rules=None, *, cost_tier: CostTier = "mixed"):
+    if cost_tier not in COSTS:
+        raise ValueError(f"Unknown cost tier: {cost_tier!r}")
+    cost = COSTS[cost_tier]
     rules = rules or Rules()
     bars = bars_5m.loc[bars_5m.date + STEP <= as_of].reset_index(drop=True)
     hourly = bars_1h.loc[bars_1h.date + HOUR <= as_of].reset_index(drop=True)
@@ -80,10 +90,9 @@ def build_quant_5m_overlay(bars_5m, bars_1h, as_of, rules=None):
     )
 
     def skipped(signal, reason):
-        # Portfolio constraints are evaluated at the next open, after due exits.
-        veto(signal.index, "short" if signal.short else "long", [reason])
+        # Portfolio vetoes are evaluated later but belong to the originating signal candle.
+        veto(signal.index - 1, "short" if signal.short else "long", [reason])
 
-    cost = COSTS["mixed"]
     records, _ = portfolio(signals, {"chart": path}, cost, rules, on_skip=skipped)
     trades = []
     for row in records:

@@ -27,6 +27,14 @@ def macd_lines(close):
     return dif, dea, dif - dea
 
 
+def macd_points(times, lines):
+    # The 26th close is the first of nine signal samples. Restart after every gap.
+    start = MACD_SLOW + MACD_SIGNAL - 2
+    return [
+        [times[i], *(round(float(line[i]), 8) for line in lines)] for i in range(start, len(times))
+    ]
+
+
 class Momentum:
     def __init__(self, bars):
         k, d, j = kdj_lines(bars.low, bars.high, bars.close)
@@ -45,13 +53,7 @@ class Momentum:
         ]
 
     def macd_series(self):
-        # The 26th close is the first of nine signal samples. Restart after every gap.
-        start = MACD_SLOW + MACD_SIGNAL - 2
-        lines = self.dif, self.dea, self.histogram
-        return [
-            [self.times[i], *(round(float(line[i]), 8) for line in lines)]
-            for i in range(start, len(self.times))
-        ]
+        return macd_points(self.times, (self.dif, self.dea, self.histogram))
 
     @property
     def lines(self):

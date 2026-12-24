@@ -77,6 +77,46 @@ class QuantTests(TestCase):
             self.assertEqual(read()["vetoed"][0]["label"], "止损冷却中")
             self.assertEqual(read(rules=Rules(daily_limit=0.001))["vetoed"][0]["label"], "单日熔断")
 
+    def test_rule_and_portfolio_vetoes_use_signal_bar_not_entry_bar(self):
+        bars, hours = setup()
+        end = bars.date.iat[-1] + STEP
+
+        def expect_marker(rules, index, code):
+            (marker,) = build_quant_5m_overlay(bars, hours, end, rules)["vetoed"]
+            self.assertEqual(marker["codes"], [code])
+            self.assertEqual(marker["time"], int(bars.date.iat[index].timestamp()))
+            self.assertEqual(marker["price"], bars.high.iat[index])
+
+        expect_marker(Rules(min_space=0.1), 21, "low_space")
+        bars.loc[22, "high"] = 100
+        expect_marker(Rules(), 21, "unfilled")
+        bars.loc[22, "high"] = 105
+
+        def follow(frame, short, interval):
+            return pd.Series([int(short and i in (21, 24)) for i in range(len(frame))])
+
+        with patch("freqtrade.strategy.swing_5m.follow_offsets", follow):
+            expect_marker(Rules(), 24, "cooldown")
+
+    def test_cost_tiers_price_the_same_fill_and_default_to_mixed(self):
+        bars, hours = setup()
+        bars.loc[23, "high"] = 105
+        end = bars.date.iat[24]
+        default = build_quant_5m_overlay(bars, hours, end)
+        pnl = {}
+        for tier in ("maker", "mixed", "taker"):
+            result = build_quant_5m_overlay(bars, hours, end, cost_tier=tier)
+            (trade,) = result["trades"]
+            self.assertEqual(trade["entry_time"], int(bars.date.iat[22].timestamp()))
+            self.assertEqual(trade["exit_price"], default["trades"][0]["exit_price"])
+            pnl[tier] = trade["pnl_pct"]
+            if tier == "mixed":
+                self.assertEqual(result, default)
+        self.assertGreater(pnl["maker"], pnl["mixed"])
+        self.assertGreater(pnl["mixed"], pnl["taker"])
+        with self.assertRaisesRegex(ValueError, "cost tier"):
+            build_quant_5m_overlay(bars, hours, end, cost_tier="typo")
+
     @patch("freqtrade.rpc.api_server.swing_alerts.public_klines")
     def test_quant_is_opt_in_and_5m_only(self, fetch):
         bars, hours = setup()
@@ -95,4 +135,4 @@ class QuantTests(TestCase):
             fetch.assert_not_called()
             fetch.return_value = rows(hours.loc[hours.date <= bars.date.iloc[-1]])
             self.assertTrue(snapshot(*args, quant=True)["quant_overlay"]["supported"])
-            fetch.assert_called_once_with("BTCUSDT", timeframe="1h")
+            fetch.assert_called_once_with("BTCUSDT", timeframe="1h", closed_only=True)

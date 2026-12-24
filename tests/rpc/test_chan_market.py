@@ -118,7 +118,7 @@ class ChanMarketTests(TestCase):
         self.assertTrue(result["chan_price"]["fractals"])
         get.assert_called_once()
 
-    @patch("freqtrade.rpc.chan_market.ccxt.binanceusdm")
+    @patch("freqtrade.rpc.swing_market_data._public_exchange")
     def test_public_pages_exclude_open_bar_and_cache_closed_window(self, factory):
         _lower_bars.cache_clear()
         self.addCleanup(_lower_bars.cache_clear)

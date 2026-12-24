@@ -7,11 +7,14 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import pandas as pd
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from freqtrade.configuration.config_validation import validate_config_consistency
 from freqtrade.enums import RunMode
 from freqtrade.exceptions import OperationalException
-from freqtrade.strategy.swing_5m import HOUR, STEP, Rules, entries, indicators, levels
+from freqtrade.persistence import LocalTrade, Trade
+from freqtrade.strategy.swing_5m import HOUR, STEP, RiskBook, Rules, entries, indicators, levels
 from tests.strategy.test_swing_batch import series
 from user_data.strategies.Swing5mPaper import Swing5mPaper
 
@@ -146,10 +149,22 @@ class FiveMinutePaperTests(TestCase):
         reflected.loc[21, "slope_1h"] = -0.26
         self.assertEqual(entries(reflected, Rules()).enter_long.iloc[21], 0)
 
+    def test_historical_indicator_cutoff_does_not_read_wall_clock(self):
+        bars, hourly = setup()
+        self.bot.dp.get_pair_dataframe.return_value = hourly
+        for mode in (RunMode.BACKTEST, RunMode.HYPEROPT):
+            self.config["runmode"] = mode
+            with patch("user_data.strategies.Swing5mPaper.dt_now", side_effect=AssertionError):
+                early = self.bot.populate_indicators(bars[:-4], {"pair": PAIR})
+                full = self.bot.populate_indicators(bars, {"pair": PAIR})
+            self.assertFalse(full.swing_closed.iat[-1])
+            pd.testing.assert_frame_equal(early.iloc[:-1], full.iloc[: len(early) - 1])
+
     def enter(self, closed=(), active=(), side="long", price=100):
-        with patch(
-            "user_data.strategies.Swing5mPaper.Trade.get_trades_proxy",
-            side_effect=lambda is_open: active if is_open else closed,
+        with (
+            patch.object(Trade, "use_db", False),
+            patch.object(LocalTrade, "bt_trades", closed),
+            patch.object(LocalTrade, "bt_trades_open", active),
         ):
             return self.bot.confirm_trade_entry(
                 PAIR, "limit", 1, price, "GTC", self.now, "sweep_" + side, side
@@ -157,6 +172,7 @@ class FiveMinutePaperTests(TestCase):
 
     def trade(self, minutes, pnl, reason="roi", pair=PAIR):
         return SimpleNamespace(
+            id=minutes,
             pair=pair,
             close_date_utc=self.now - pd.Timedelta(minutes=minutes),
             close_profit_abs=pnl,
@@ -177,6 +193,118 @@ class FiveMinutePaperTests(TestCase):
         self.assertFalse(self.enter(price=104.9))
         with self.assertLogs(level="WARNING"):
             self.assertFalse(self.enter([self.trade(1, float("nan"))]))
+
+    def test_incremental_database_history_and_backdated_low_id_closures(self):
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Trade.metadata.create_all(engine)
+        at = self.now.to_pydatetime().replace(tzinfo=None)
+
+        def closed(i, when, pnl):
+            return dict(
+                id=i,
+                exchange="offline",
+                pair=PAIR,
+                open_rate=100,
+                amount=1,
+                stake_amount=100,
+                is_open=False,
+                close_date=when,
+                close_profit_abs=pnl,
+                exit_reason="roi",
+            )
+
+        with Session(engine) as session, patch.object(Trade, "session", session, create=True):
+            session.execute(
+                Trade.__table__.insert(),
+                [
+                    closed(i, at - pd.Timedelta(seconds=501 - i), 30 if i == 501 else 0)
+                    for i in range(2, 502)
+                ],
+            )
+            session.commit()
+            with patch.object(
+                RiskBook, "settle", autospec=True, side_effect=RiskBook.settle
+            ) as step:
+                self.assertTrue(
+                    self.bot.confirm_trade_entry(
+                        PAIR, "limit", 1, 100, "GTC", self.now, None, "long"
+                    )
+                )
+                self.assertEqual(step.call_count, 500)
+                self.assertTrue(
+                    self.bot.confirm_trade_entry(
+                        PAIR, "limit", 1, 100, "GTC", self.now, None, "long"
+                    )
+                )
+                self.assertEqual(step.call_count, 500)
+                session.execute(Trade.__table__.insert(), [closed(1, at, -31)])
+                session.commit()
+                # Lower ID, same closing time: the loss latches before the gain.
+                self.assertFalse(
+                    self.bot.confirm_trade_entry(
+                        PAIR, "limit", 1, 100, "GTC", self.now, None, "long"
+                    )
+                )
+                self.assertEqual(self.bot._risk_book.equity, 999)
+                self.assertTrue(self.bot._risk_book.halted)
+                session.execute(Trade.__table__.insert(), [closed(502, at + STEP, 5)])
+                session.commit()
+                calls = step.call_count
+                self.assertEqual(self.bot._entry_risk(self.now, False)[0].equity, 999)
+                self.assertEqual(self.bot._entry_risk(self.now + STEP, False)[0].equity, 1004)
+                self.assertEqual(step.call_count, calls + 1)
+                session.execute(Trade.__table__.delete().where(Trade.id == 1))
+                session.execute(Trade.__table__.insert(), [closed(503, at, -31)])
+                session.commit()
+                # Same count and total P&L, but the loss now comes after the gain.
+                book, _ = self.bot._entry_risk(self.now + STEP, False)
+                self.assertEqual(book.equity, 1004)
+                self.assertFalse(book.halted)
+                long = {**closed(504, None, 0), "is_open": True, "is_short": False}
+                session.execute(Trade.__table__.insert(), [long, {**long, "id": 505}])
+                session.commit()
+                self.assertEqual(self.bot._entry_risk(self.now + STEP, False)[1], 2)
+                self.assertEqual(self.bot._entry_risk(self.now + STEP, True)[1], 0)
+
+    def test_simulation_reset_and_out_of_order_close_preserve_risk(self):
+        pnl = [self.trade(4, 5), self.trade(1, 30)]
+        self.assertTrue(self.enter(pnl))
+        pnl.append(self.trade(2, -41))
+        self.assertFalse(self.enter(pnl))
+        self.assertEqual(self.bot._risk_book.equity, 994)
+        pnl.clear()
+        self.assertTrue(self.enter(pnl))
+        self.assertEqual(self.bot._risk_book.equity, 1000)
+
+    def test_delayed_prior_day_settlement_matches_full_ordered_replay(self):
+        records = [self.trade(35, -29)]
+        self.assertTrue(self.enter(records))
+        self.assertEqual(
+            self.bot._risk_book.day, int(records[0].close_date_utc.timestamp()) // 86400
+        )
+        # Callback time is 00:20. The late settlement occurred yesterday at 23:55.
+        records.extend([self.trade(25, -15), self.trade(10, -29)])
+        expected = RiskBook(self.bot.initial_equity, self.bot.rules)
+        for row in records:
+            expected.settle(
+                int(row.close_date_utc.timestamp()), row.pair, row.close_profit_abs, row.exit_reason
+            )
+        self.assertEqual(
+            self.enter(records), expected.block(int(self.now.timestamp()), PAIR, 0) is None
+        )
+        self.assertEqual(self.bot._risk_book.equity, expected.equity)
+        self.assertEqual(self.bot._risk_book.day_open, expected.day_open)
+        self.assertEqual(self.bot._risk_book.halted, expected.halted)
+
+    def test_missing_roi_levels_leave_protective_exits_unchanged(self):
+        trade = SimpleNamespace(open_date_utc=self.now)
+        with patch.object(self.bot, "_levels", side_effect=ValueError("Missing ATR")):
+            with self.assertLogs(level="WARNING"):
+                self.assertIsNone(self.bot.custom_roi(PAIR, trade, self.now, 0, None, "long"))
+                self.assertIsNone(self.bot.custom_stoploss(PAIR, trade, self.now, 100, 0))
+        self.assertEqual(self.bot.stoploss, -0.02)
+        self.assertEqual(self.bot.custom_exit(PAIR, trade, self.now + 48 * STEP, 100, 0), "time_4h")
 
     def test_entry_risk_and_order_price_locked_to_last_closed_bar(self):
         for side in ("long", "short"):

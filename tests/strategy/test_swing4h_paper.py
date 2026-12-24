@@ -45,6 +45,16 @@ class SwingPaperTests(TestCase):
             with self.assertRaises(OperationalException):
                 Swing4hPaper(config).bot_start()
 
+    def test_historical_cutoff_does_not_use_wall_clock_or_future_confirmation(self):
+        bars = candles(BOTTOM, UP, DOWN, FLAT, TOP, DOWN, UP)
+        for mode in (RunMode.BACKTEST, RunMode.HYPEROPT):
+            self.strategy.config["runmode"] = mode
+            with patch("user_data.strategies.Swing4hPaper.dt_now", side_effect=AssertionError):
+                early = self.strategy.analyze_ticker(bars.iloc[:-3].copy(), {"pair": "BTC/USDT"})
+                full = self.strategy.analyze_ticker(bars.copy(), {"pair": "BTC/USDT"})
+            self.assertFalse(full.swing_closed.iat[-1])
+            pd.testing.assert_frame_equal(early.iloc[:-1], full.iloc[: len(early) - 1])
+
     def stake(self, bars, now, **updates):
         self.strategy.dp = Mock()
         self.strategy.dp.get_analyzed_dataframe.return_value = (bars, now)

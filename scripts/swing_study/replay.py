@@ -8,6 +8,7 @@ import pandas as pd
 
 from freqtrade.strategy.chan_structure import SECONDS
 from freqtrade.strategy.price_action import price_action_snapshot
+from freqtrade.strategy.swing_5m_core import NOTIONAL, STEP_SECONDS
 from freqtrade.strategy.swing_entries import top_short_events
 from freqtrade.strategy.swing_factors import closed_atr_series, short_factors
 from freqtrade.strategy.swing_risk import atr_stop_prices
@@ -16,11 +17,9 @@ from scripts.check_swing_top_short import FEE, SLIPPAGE
 from scripts.swing_study.history import STEP, resample
 
 
-NOTIONAL = 150.0
 STOPS = (0.01, 0.015, 0.02, 0.03)
 REWARDS = (1.5, 2.0, 2.5, 3.0)
 BASE = (0.03, 2.0)
-STEP_SECONDS = int(STEP.total_seconds())
 
 
 @dataclass

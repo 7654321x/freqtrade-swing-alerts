@@ -57,7 +57,12 @@ def short_skip_reasons(frame: DataFrame, follow: Series) -> Series:
 
 
 def top_short_events(
-    bars: DataFrame, events: DataFrame, *, as_of: pd.Timestamp, interval: pd.Timedelta
+    bars: DataFrame,
+    events: DataFrame,
+    *,
+    as_of: pd.Timestamp,
+    interval: pd.Timedelta,
+    latest_only: bool = False,
 ) -> list[dict]:
     """Keep the trigger, original peak and setup separate. Never modify the bot's cached data."""
     frame = mark_swings(
@@ -67,7 +72,8 @@ def top_short_events(
     follow = offsets.gt(0)
     allowed = follow & short_skip_reasons(frame, follow).eq("")
     result = []
-    for i in np.flatnonzero(allowed):
+    selected = np.flatnonzero(allowed)
+    for i in selected[-1:] if latest_only else selected:
         delay = int(offsets.iat[i])
         origin = i - delay
         turn = bool(frame.swing_turn.iat[origin])

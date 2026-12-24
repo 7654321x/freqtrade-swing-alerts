@@ -205,7 +205,11 @@ class Swing4hPaper(IStrategy):
             return self._skip_stake(pair, type(exc).__name__)
 
     def populate_indicators(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        now = pd.Timestamp(dt_now())
+        now = (
+            pd.Timestamp(dt_now())
+            if self.config.get("runmode") in (RunMode.DRY_RUN, RunMode.LIVE)
+            else dataframe.date.iloc[-1]
+        )
         events = price_action_4h(dataframe, as_of=now)
         return mark_swings(dataframe, events, now)
 

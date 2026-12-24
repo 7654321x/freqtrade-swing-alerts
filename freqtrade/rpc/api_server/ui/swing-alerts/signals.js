@@ -382,8 +382,11 @@ export function chartSignals(data, mode, stage, side, overlay) {
     notified.has(keyOf(s)) ? s : { ...s, referenceOnly: true });
 }
 
+const extremeLabels = { XS: '极值顶', XB: '极值底' };
+export const chanPointLabel = p => extremeLabels[p.kind] ?? p.kind;
+
 export function chartLabel(s) {
-  if (s.point) return s.point.kind;
+  if (s.point) return chanPointLabel(s.point);
   return heading(s) + (s.pending ? ' · 未收盘' : s.grade === 'strong' ? ' ★' : '');
 }
 
@@ -419,13 +422,24 @@ export function divergencePoints(signal) {
   return { price: pair(ref.price, signal.extreme), k: pair(ref.previous_k, ref.pivot_k) };
 }
 export const duration = seconds => seconds % 3600 ? seconds / 60 + ' 分钟' : seconds / 3600 + ' 小时';
+// Stable durations in seconds; null is all *loaded* candles, not guessed history.
+const hours = h => [h * 3600, h + '小时'];
+const days = d => [d * 86400, d + '天'];
+const allBars = [null, '全部'];
 export const views = {
-  '1d': [[30, '30 天'], [90, '90 天'], [365, '1 年']],
-  '4h': [[42, '7 天'], [126, '21 天'], [360, '60 天']],
-  '1h': [[48, '2 天'], [120, '5 天'], [336, '14 天']],
-  '15m': [[48, '12 小时'], [96, '1 天'], [384, '4 天']],
-  '5m': [[48, '4 小时'], [144, '12 小时'], [432, '36 小时']],
+  '5m': [hours(4), hours(12), days(1), days(3), allBars],
+  '15m': [hours(12), days(1), days(3), days(7), allBars],
+  '1h': [days(1), days(3), days(7), days(14), allBars],
+  '4h': [days(7), days(21), days(60), allBars],
+  '1d': [days(30), days(90), days(180), allBars],
 };
+export function visibleWindow(bars, span, anchor) {
+  if (!bars.length) return null;
+  const first = bars[0].time, last = bars.at(-1).time;
+  if (span == null || span >= last - first) return { from: first, to: last };
+  const to = anchor == null ? last : Math.min(last, Math.max(first + span, anchor + span / 2));
+  return { from: to - span, to };
+}
 
 // Three primary panels share one layout; the URL keeps the existing ?view=chan contract.
 export const panelState = panel => panel === 'chan' ? { inChan: true, chanView: 'focus', view: 'chan' } :
@@ -459,7 +473,8 @@ export function chanMarkers(data, all, side, showPoints = false) {
     .map(p => [p.pivot_time, p]));
   return geometry.fractals.flatMap(s => {
     const point = points.get(s.pivot_time);
-    const match = point && point.confirmed_at === s.closed_at &&
+    const isExtreme = point && Object.hasOwn(extremeLabels, point.kind);
+    const match = point && (isExtreme ? point.pivot_confirmed_at : point.confirmed_at) === s.closed_at &&
       point.side === (s.side === 'top' ? 'short' : 'long');
     const visible =
     s.stage === 'fractal' && s.pivot_time < s.time &&
@@ -468,7 +483,11 @@ export function chanMarkers(data, all, side, showPoints = false) {
     (match || all || !endpoints.size || endpoints.has(s.pivot_time) ||
       (showPoints && s.closed_at === data.latest_pullback?.confirmed_at)) &&
     (side === 'all' || s.side === side);
-    return visible ? [match ? { ...s, point } : s] : [];
+    if (!visible || !match || !isExtreme) return visible ? [match ? { ...s, point } : s] : [];
+    // XS/XB is actionable only once the stroke locks, not at the earlier fractal close.
+    const time = point.confirmed_at - data.seconds;
+    return [{ ...s, point, time, closed_at: point.confirmed_at, price: point.confirm_price,
+      delay_bars: (time - s.pivot_time) / data.seconds }];
   });
 }
 
@@ -978,4 +997,28 @@ export function drawQuantOverlay(ctx, q, x, y, size, options, selectedId) {
   }
   ctx.restore();
   return hits;
+}
+
+// Watchlist configuration contains only public contract symbols, never session data.
+export function watchSymbol(input) {
+  const code = typeof input === 'string' ? input.trim().toUpperCase() : '';
+  return /^[A-Z0-9]{1,20}USDT$/.test(code) ? code : null;
+}
+
+export function savedWatchlist(raw, defaults) {
+  if (raw != null) {
+    try {
+      const values = JSON.parse(raw);
+      if (Array.isArray(values)) return [...new Set(values.map(watchSymbol).filter(Boolean))];
+    } catch { /* invalid stored preference: restore the default list */ }
+  }
+  return [...defaults];
+}
+
+export function quoteText(value, { signed = false, percent = false } = {}) {
+  if (!Number.isFinite(value)) return '—';
+  const digits = percent || value === 0 || Math.abs(value) >= 1 ? 2 : Math.min(10, Math.ceil(-Math.log10(Math.abs(value))) + 2);
+  return (signed && value > 0 ? '+' : '') + value.toLocaleString('zh-CN', {
+    minimumFractionDigits: percent ? 2 : 0, maximumFractionDigits: digits,
+  }) + (percent ? '%' : '');
 }

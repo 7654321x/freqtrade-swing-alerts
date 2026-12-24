@@ -6,9 +6,9 @@ import {
   chartView, drawQuantOverlay, quantSummary, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
-  macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views,
+  macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, freshCloses, pivotKey, warningOutcome,
-  currentPanel, panelState, panelFromQuery, sidebarCollapsed,
+  currentPanel, panelState, panelFromQuery, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
 } from '../../freqtrade/rpc/api_server/ui/swing-alerts/signals.js';
 import { localLogin, paperLogin } from '../../freqtrade/rpc/api_server/ui/swing-alerts/session.js';
 
@@ -210,7 +210,6 @@ test('top shorts are confirmed once at the break on each interval, never at the 
     const now = {timeframe, seconds, symbol:'ETHUSDT', closed_through:3*seconds,
       top_shorts:[s], preview:{...top,time:3*seconds,deep:true}};
     const before = {...now,closed_through:2*seconds};
-    assert.equal(views[timeframe].length,3);
     assert.deepEqual(modeAlerts(before,'short'),[]);
     assert.deepEqual(filterSignals(now,'short','local','bottom'),[s]);
     assert.equal(pendingAlert(now,'short'),null);
@@ -297,9 +296,10 @@ test('review controls stay outside the collapsible sidebar and signal details ca
   assert.match(chart, /id="quant-summary" role="status"/);
   assert.match(chart, /id="quant-five"/);
   assert.doesNotMatch(sidebar, /id="quant-(five|summary)"/);
-  assert.match(sidebar, /<details id="inspector">\s*<summary>.*id="selected"/);
-  assert.match(sidebar, /id="chan-summary"[\s\S]*?<\/details>\s*<div id="history"/);
-  assert.match(sidebar, /id="trade-prices"/);
+  assert.match(html, /<details id="inspector">\s*<summary>.*id="selected"/);
+  assert.match(chart, /<details id="quant-drawer"[^>]*hidden>[\s\S]*?id="trade-prices"[\s\S]*?id="trade-history"/);
+  assert.doesNotMatch(sidebar, /id="(?:history|filters|record-title|trade-prices|trade-history|inspector)"/);
+  assert.match(sidebar, /id="watchlist-rows"[\s\S]*?id="summary-symbol"[\s\S]*?id="short-grid"/);
 });
 
 test('sidebar toggle exposes its expanded state and persists a collapsed flag', () => {
@@ -645,7 +645,6 @@ test('structure mode isolates timeframes, pending signals, history and boundary 
     assert.equal(freshAlert(now, now, 'chan'), null);
     assert.deepEqual(modeAlerts(now, 'chan'), [s]);
     assert.equal(pollDelay(now), 3000);
-    assert.ok(views[timeframe].every(([count]) => count < 483));
     const candles = [100,101,102,103,104,105,106].map((close,i)=>({time: i * seconds, close, low:94, high:111}));
     assert.equal(review(s,candles,6 * seconds).change, null);
     assert.equal(summarize([s],candles,7 * seconds).directional,1);
@@ -1074,4 +1073,125 @@ test('mode tabs only expose selected state and timeframe changes invalidate the 
   assert.equal(first.sig, '');
   assert.equal(second.sig, '');
   assert.equal(other.sig, 'cached');
+});
+
+test('footer presets retain real time durations and clamp latest or historical windows to loaded bars', () => {
+  const hour = 3600, day = 24 * hour;
+  for (const [tf, spans] of Object.entries({
+    '5m':[4*hour,12*hour,day,3*day], '15m':[12*hour,day,3*day,7*day],
+    '1h':[day,3*day,7*day,14*day], '4h':[7*day,21*day,60*day], '1d':[30*day,90*day,180*day],
+  })) assert.deepEqual(views[tf].map(([seconds]) => seconds), [...spans,null]);
+  const bars = [10, 13, 120, 210].map(time=>({time})); // gaps are not fabricated candles
+  assert.deepEqual(visibleWindow(bars,50),{from:160,to:210});
+  assert.deepEqual(visibleWindow(bars,50,120),{from:95,to:145});
+  assert.deepEqual(visibleWindow(bars,50,13),{from:10,to:60});
+  for (const span of [null,999]) assert.deepEqual(visibleWindow(bars,span,120),{from:10,to:210});
+  assert.equal(visibleWindow([],null),null);
+});
+
+test('footer has ranges, live status and a collapsed-only host for the same sidebar period buttons', () => {
+  const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
+    import.meta.url), 'utf8');
+  const [before,rest] = html.split('id="chart-footer"');
+  const footer = rest.split('</section>')[0];
+  for (const id of ['ranges','compact-tf-fallback','closed','preview','next','quality','clock','latest']) {
+    assert.equal(html.split('id="'+id+'"').length,2);
+    assert.ok(footer.includes('id="'+id+'"'));
+  }
+  assert.ok(before.includes('id="panes"'));
+  assert.doesNotMatch(before, /id="shorts"|data-range=|data-tf=/);
+});
+
+test('extreme labels use the locked close, stay separate from classic points and do not appear early', () => {
+  for (const [kind,side,fractalSide,label] of [['XS','short','top','极值顶'],['XB','long','bottom','极值底']]) {
+    const f={stage:'fractal',side:fractalSide,pivot_time:300,time:600,closed_at:900,price:98,extreme:100,delay_bars:1};
+    const point={kind,side,pivot_time:300,pivot_confirmed_at:900,confirmed_at:1500,confirm_price:93};
+    const data={seconds:300,closed_through:1200,chan_price:{fractals:[f],strokes:[]},chan_signals:[point]};
+    assert.equal(chanMarkers(data,true,'all',true)[0].point,undefined);
+    const [marked]=chanMarkers({...data,closed_through:1500},true,'all',true);
+    assert.equal(marked.point,point);
+    assert.equal(chartLabel(marked),label);
+    assert.deepEqual([marked.time,marked.closed_at,marked.price,marked.delay_bars],[1200,1500,93,3]);
+    assert.deepEqual(markersAt([marked],600,true),[]);
+    assert.deepEqual(markersAt([marked],1200,true),[marked]);
+  }
+});
+
+test('footer keeps an available duration across timeframe switches, falls back once, and labels partial history', () => {
+  const src = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/app.js',import.meta.url),'utf8');
+  const group = {dataset:{},children:[],replaceChildren(...children) { this.children=children; }};
+  const env = {timeframe:'4h',span:21*86400,views,byId:()=>group,
+    bars:[{time:0},{time:50000}],data:{timeframe:'4h'},rangeAnchor:1300,
+    element:(_,label)=>({textContent:label,dataset:{},setAttribute(key,val) { this[key]=val; }}),
+  };
+  env.range=anchor=>{env.lastAnchor=anchor;};
+  const render = runInNewContext(src.slice(src.indexOf('function renderRanges()'),src.indexOf('function visibleAlerts()'))+
+    ';renderRanges',env);
+  render();
+  const chosen=()=>group.children.find(b=>b['aria-pressed']==='true');
+  assert.equal(chosen().textContent,'21天');
+  const initial=group.children;group.children[0].onclick();
+  assert.equal(chosen().textContent,'7天');
+  assert.equal(env.lastAnchor,1300);
+  assert.equal(group.children,initial);
+  env.timeframe='15m';env.data={timeframe:'15m'};render();
+  assert.equal(chosen().textContent,'7天');
+  assert.match(chosen().title,/历史不足/);
+  assert.equal(chosen()['aria-label'],chosen().title);
+  env.timeframe='5m';render();
+  assert.equal(chosen().textContent,'12小时');
+  group.children.at(-1).onclick();env.timeframe='1d';render();
+  assert.equal(chosen().textContent,'全部');
+});
+
+test('watchlist persists actual membership including empty, normalizes contracts and rejects unsafe input', () => {
+  const defaults=['ETHUSDT','BTCUSDT'];
+  assert.deepEqual(savedWatchlist(null,defaults),defaults);
+  assert.deepEqual(savedWatchlist('bad',defaults),defaults);
+  assert.deepEqual(savedWatchlist('[]',defaults),[]);
+  assert.deepEqual(savedWatchlist('[" dogeusdt ","DOGEUSDT",null,"A/USDT","BTCUSDT"]',defaults),['DOGEUSDT','BTCUSDT']);
+  assert.equal(watchSymbol('1000pepeusdt'),'1000PEPEUSDT');
+  for (const value of ['',null,'USDT','BTC','BTC USDT','BTC/USDT','A'.repeat(21)+'USDT']) assert.equal(watchSymbol(value),null);
+});
+test('watchlist shows unavailable quotes as unknown, true zeros as zero, and meaningful micro-prices', () => {
+  for (const n of [null,undefined,NaN,Infinity]) assert.equal(quoteText(n,{percent:true}),'—');
+  assert.equal(quoteText(0,{signed:true,percent:true}),'0.00%');
+  assert.equal(quoteText(1.2,{signed:true,percent:true}),'+1.20%');
+  assert.equal(quoteText(-2,{signed:true,percent:true}),'-2.00%');
+  assert.equal(quoteText(0.0000123),'0.0000123');
+});
+
+test('watchlist batches quotes, ignores stale completions, and stops only its timers when hidden', async () => {
+  const src=swingSource('app.js');
+  const block=src.slice(src.indexOf('function quoteCodes()'),src.indexOf("byId('watchlist-rows').addEventListener"));
+  const pending=[], timers=new Map(), status={}, env={
+    watchSymbols:['ETHUSDT','BTCUSDT'],symbol:{value:'ETHUSDT'},visible:true,clockCount:0,
+    quotes:new Map(),quoteClock:{format:()=> '12:00:00'},access:undefined,
+    quoteRequest:null,quoteTimer:undefined,clockTimer:undefined,
+    AbortController,URLSearchParams,quotesVisible:()=> env.visible,syncLogin(){},
+    paintQuoteValues(){},byId:()=>status,setText:(n,text)=>{n.textContent=text;},
+    fetch:(url, options)=>new Promise(resolve=>pending.push({url, options, resolve})),
+    updateClock:()=>env.clockCount++,setInterval:(fn,n)=>{timers.set(n,fn);return n;},
+    clearInterval:id=>timers.delete(id),
+  };
+  const {refresh,visibility}=runInNewContext(block+';({refresh:refreshQuotes, visibility:watchVisibility})',env);
+  const done=(req,code,price)=>req.resolve({ok:true,json:async()=>({updated_at:100,items:[{symbol:code,last:price}]})});
+  const a=refresh(); await refresh(); assert.equal(pending.length,1);
+  assert.equal(new URL(pending[0].url,'https://example.test').searchParams.get('symbols'),'ETHUSDT,BTCUSDT');
+  env.watchSymbols=['DOGEUSDT'];env.symbol.value='DOGEUSDT';const b=refresh();
+  assert.equal(pending[0].options.signal.aborted,true);
+  done(pending[1],'DOGEUSDT',0.1);await b;done(pending[0],'BTCUSDT',99);await a;
+  assert.deepEqual([...env.quotes.keys()],['DOGEUSDT']);assert.equal(env.quotes.get('DOGEUSDT').last,0.1);
+  visibility();assert.ok(timers.has(15000));assert.ok(timers.has(1000));assert.equal(env.clockCount,1);
+  env.visible=false;visibility();assert.equal(timers.size,0);assert.equal(pending[2].options.signal.aborted,true);
+  await refresh();assert.equal(pending.length,3);
+  env.visible=true;visibility();assert.equal(pending.length,4);assert.ok(timers.has(15000));
+  pending[3].resolve({ok:false,status:502});await new Promise(r=>setImmediate(r));
+  assert.equal(env.quotes.size,0);assert.match(status.textContent,/502/);
+});
+
+
+test('selected watchlist instrument retains readable ink on its highlighted row', () => {
+  const css = swingSource('style.css');
+  assert.match(css, /\.watch-table th button\s*\{[^}]*color:var\(--ink\)/);
 });

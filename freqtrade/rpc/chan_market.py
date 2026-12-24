@@ -7,11 +7,12 @@ from math import isfinite
 import ccxt
 import pandas as pd
 
+from freqtrade.rpc.swing_market_data import public_page
 from freqtrade.strategy.chan_focus import select_focus_signals
 from freqtrade.strategy.chan_nesting import nested_early_signals, parent_timeline
 from freqtrade.strategy.chan_price import detect_early_warning
 from freqtrade.strategy.chan_signals import chan_analysis
-from freqtrade.strategy.chan_structure import LOWER, SECONDS, chan_chart
+from freqtrade.strategy.chan_structure import LOWER, SECONDS, chan_chart, chan_macd
 from freqtrade.strategy.price_action import WARMUP
 
 
@@ -22,20 +23,20 @@ logger = logging.getLogger(__name__)
 def _lower_bars(symbol: str, timeframe: str, end: int, begin: int | None = None) -> dict:
     """Fetch at most 500 closed parent intervals. Cache by the last close, not poll time."""
     step = SECONDS[LOWER[timeframe]]
-    client = ccxt.binanceusdm({"timeout": 5500})
     result = {}
     if begin is None:
         begin = end - 500 * SECONDS[timeframe]
     for start in range(begin, end, 1000 * step):
         stop = min(start + 1000 * step, end)
-        rows = client.fapiPublicGetKlines(
+        rows = public_page(
             {
                 "symbol": symbol,
                 "interval": LOWER[timeframe],
                 "limit": (stop - start) // step,
                 "startTime": start * 1000,
                 "endTime": stop * 1000 - 1,
-            }
+            },
+            timeout=5500,
         )
         for row in rows:
             epoch = int(row[0])
@@ -72,20 +73,32 @@ def _aligned_means(bars: pd.DataFrame, timeframe: str, lower: dict) -> dict:
     return result
 
 
-def chan_snapshot(bars, timeframe, now, *, stroke_mode="new", chart=None, lower=None):
+def chan_snapshot(
+    bars, timeframe, now, *, stroke_mode="new", chart=None, lower=None, summary_only=False
+):
     """Shared by summary tiles, the chart and the opt-in notifier without sub-bar requests."""
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
     closed = bars.loc[bars.date + interval <= now].tail(500)
-    if chart is None:
-        chart = chan_chart(closed, timeframe, as_of=now, breaches=False)
+    if summary_only:
+        macd = chan_macd(closed, timeframe, now)
+    else:
+        if chart is None:
+            chart = chan_chart(closed, timeframe, as_of=now, breaches=False)
+        macd = chart["macd"]
     visible = closed.iloc[WARMUP:]
     if "volume" in visible:
         visible = visible.loc[visible.volume.gt(0)]
     changes = {} if lower else None
-    result = chan_analysis(visible, interval, now, chart["macd"], stroke_mode, changes=changes)
+    result = chan_analysis(visible, interval, now, macd, stroke_mode, changes=changes)
+    current = not visible.empty and visible.date.iloc[-1] + interval == now.floor(interval)
+    if summary_only:
+        return {
+            "chan_signals": result["chan_signals"][-1:],
+            "chan_position": result["chan_position"] if current else "none",
+        }
     result.update(chan_nested=[], chan_early_warning=None)
     result["chan_focus"] = select_focus_signals(result["chan_price"], result["chan_signals"], [])
-    if visible.empty or visible.date.iloc[-1] + interval != now.floor(interval):
+    if not current:
         result["chan_price"]["key_levels"] = []
         result["chan_position"] = "none"
         result["latest_pullback"] = None
