@@ -4,37 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>多周期顶底预警 · Freqtrade</title>
-  <link rel="stylesheet" href="/swing-alerts/style.css?v=watchlist-117">
-  <script type="module" src="/swing-alerts/app.js?v=watchlist-117"></script>
+  <link rel="stylesheet" href="/swing-alerts/style.css?v=strategies-118">
+  <script type="module" src="/swing-alerts/app.js?v=strategies-118"></script>
 </head>
 <body>
   <header class="topbar">
-    <div class="top-left">
-      <select id="symbol" aria-label="币安 U 本位永续合约">
-        <option value="ETHUSDT">ETH / USDT</option>
-        <option value="BTCUSDT">BTC / USDT</option>
-        <option value="SOLUSDT">SOL / USDT</option>
-        <option value="BNBUSDT">BNB / USDT</option>
-        <option value="SKHYNIXUSDT">SKHYNIX / USDT</option>
-        <option value="MUUSDT">MU / USDT</option>
-        <option value="SNDKUSDT">SNDK / USDT</option>
-        <option value="NVDAUSDT">NVDA / USDT</option>
-        <option value="ANTUSDT" title="Anthropic">ANT / USDT</option>
-      </select>
+    <button id="active-symbol-badge" class="top-left" type="button" aria-controls="sidebar" aria-expanded="true" title="当前合约">
+      <strong id="symbol-title"><span id="symbol-code">ETH</span><span class="quote-suffix"> / USDT</span></strong>
       <strong id="last">—</strong>
-      <span id="change" title="最新价与当前 K 线开盘价相比，每 15 秒更新"></span>
-      <span class="exchange" id="source"></span>
-    </div>
-    <div id="chart-types" class="mode-tabs" role="tablist" aria-label="看盘模式">
-      <button role="tab" data-chart="alerts" aria-selected="true">布林预警</button>
-      <button role="tab" data-chart="chan" aria-selected="false" data-view="focus">缠论看盘</button>
-      <button role="tab" data-chart="chan" aria-selected="false" data-view="quant">量化复盘</button>
+      <span id="change" title="24 小时涨跌幅">—</span>
+      <span class="exchange" id="source">币安永续 · 4h</span>
+    </button>
+    <div id="chart-types" class="mode-tabs" role="tablist" aria-label="策略选择">
+      <button role="tab" data-strategy="chan" aria-selected="true">缠论</button>
+      <button role="tab" data-strategy="quant" aria-selected="false" tabindex="-1">量化</button>
     </div>
     <div class="actions">
       <span id="connection" role="status">正在连接币安</span>
-      <button id="refresh">刷新</button>
-      <button id="sound" aria-pressed="false">提示音关</button>
-      <button id="desktop" aria-pressed="false" hidden>桌面提醒关</button>
+      <button id="refresh" title="刷新行情">刷新</button>
+      <button id="sound" title="声音提醒" aria-pressed="false">提示音关</button>
+      <button id="desktop" title="桌面提醒" aria-pressed="false" hidden>桌面提醒关</button>
       <button id="minimize" hidden title="收起后继续监控当前合约">收起并监控</button>
       <button id="stop" hidden title="只关闭预警面板，不停止模拟机器人">停止监控</button>
       <button id="sidebar-toggle" aria-expanded="true" aria-controls="sidebar" aria-label="收起侧栏" title="收起侧栏">‹</button>
@@ -71,40 +60,22 @@
                   <button data-layer="all" aria-pressed="false" title="展开全部分型、B 级买卖点和原始区间套">显示全部细节</button>
                 </div>
               </div>
+            </div>
               <div id="quant-tools" role="group" aria-label="量化复盘图层" hidden>
                 <button data-quant="trades" aria-pressed="true">开平仓轨迹</button>
                 <button data-quant="vetoed" aria-pressed="true">风控拦截 ×</button>
                 <button data-quant="tradeLevels" aria-pressed="true">止损/目标三线</button>
                 <button data-quant="background" aria-pressed="false">笔与中枢</button>
               </div>
-            </div>
-            <div id="alert-tools" class="tool-group" role="group" aria-label="布林预警图层" hidden>
-              <details class="mode-picker"><summary>规则</summary>
-        <div id="modes" class="switches" role="group" aria-label="预警模式，影响图表和通知">
-          <button data-mode="important" aria-pressed="true" title="默认使用布林顶底，可切换原分型对照">重要顶底</button>
-          <button data-mode="short" aria-pressed="false" title="深度顶部后 1 至 3 根首次收盘跌破，过滤连续上涨">顶空</button>
-          <button data-mode="deep" aria-pressed="false" title="4H 价格行为，收回至少 1 倍均幅">4H 深度</button>
-          <button data-mode="classic" aria-pressed="false" title="4H 价格行为，扫高回落、扫低收回或次根反转">4H 原版</button>
-        </div>
-              </details>
-              <button id="bands" aria-pressed="true" title="显示或隐藏布林带，不改变预警规则">布林带 20, 2</button>
-              <div id="method" class="switches" role="group" aria-label="重要顶底的识别方法">
-                <button data-method="boll" aria-pressed="true">布林顶底</button>
-                <button data-method="important" aria-pressed="false">原分型</button>
-              </div>
-              <select id="stages" aria-label="筛选预警阶段">
-                <option value="all" data-stage="all">全部标记</option>
-                <option value="band" data-stage="band">只看顶底</option>
-                <option value="risk" data-stage="risk">预警回放</option>
-                <option value="local" data-stage="local">顶底分型</option>
-                <option value="turn" data-stage="turn">KDJ 拐头</option>
-                <option value="strong" data-stage="strong">K 值背离</option>
-                <option value="trend" data-stage="trend">趋势确认</option>
-              </select>
-              <button id="risk-switch" aria-pressed="true" title="当前合约和周期，触及预警位且振幅达标后提醒">盘中预警开</button>
-            </div>
           </div>
-          <div class="tool-right">
+          <div class="tool-right" id="indicator-controls">
+            <button id="toggle-boll-alerts" type="button" aria-pressed="true" title="叠加或移除布林三轨、顶底标记和盘中预警">布林预警</button>
+            <div id="panes" class="switches" role="group" aria-label="选择动能副图">
+              <button data-pane="macd" aria-pressed="false" title="MACD（12、26、9）· 蓝线 DIF，橙线 DEA，柱高为 DIF 减 DEA">MACD</button>
+              <button data-pane="kdj" aria-pressed="true">KDJ</button>
+              <button data-pane="rsi" aria-pressed="false">RSI</button>
+              <button data-pane="off" aria-pressed="false">关</button>
+            </div>
             <details id="chart-details"><summary>图表详情</summary><div class="chart-detail-body">
           <section id="stats" hidden aria-label="后续满六根的预警复盘">
             <p id="sample"></p>
@@ -152,13 +123,13 @@
             <p><b>缠论</b>　主图只比较当前周期已收盘 K 线的高低点。先顺序合并包含关系，再看连续三根合并后的 K 线。中间一根的高低点都高于左右两根为顶分型，都低于左右两根为底分型。顶底标在原始极值处。</p>
             <p><b>确认信号</b>　蓝勾标在右侧确认 K 线的收盘价。横轴显示开盘时间，蓝色时间显示分型最早可确认的收盘时刻（北京时间）。点击蓝勾或顶底标记，可查看从极值 K 线收盘后等了几根、价格移动了多少。同一根有多个标记时可重复点击切换。本页持续看图时，新分型另记首次收到行情的时间，重载、换合约或周期后清除。历史分型只显示收盘确认时间，笔可能在更晚才固定。</p>
             <p><b>笔和中枢</b>　通常两端至少相隔四根合并 K 线。过早反向越过前笔起点时，新笔允许衔接，老笔断开重画。虚线末笔可以延伸。三笔固定后才建立中枢，中枢上沿和下沿是三笔共同区间的边界，中枢最高价和最低价取自中枢覆盖的所有笔。延伸线从对应价位可知时开始。中枢位置按最近收盘判断。</p>
-            <p><b>买卖点</b>　S 表示顶，B 表示底。1 看创新极值时的 MACD 背驰，2 看首次反向回试，3 看离开中枢后的回试是否留在区外。标签标在极值，蓝勾表示确认，后续延伸不会删除历史确认。力度为同向柱面积比，1 类与入中枢笔比，其余与前一同向笔比。参考失效位仅供观察。关闭买卖点可只看价格分型，切换副图不改变判定。本页不下单、不发通知。</p>
-            <p><b class="short">顶空汇总</b>　每个周期分别显示最近一次触发的北京时间和收盘价。「本根触发」只指这个周期刚收完的 K 线。「几根前」表示历史信号。点击卡片查看对应图表，紫色虚线标出被跌破的预警低点。日线按币安 UTC 零点划分，北京时间 08:00 收盘。</p>
+            <p><b>买卖点</b>　S 表示顶，B 表示底。1 看创新极值时的 MACD 背驰，2 看首次反向回试，3 看离开中枢后的回试是否留在区外。标签标在极值，蓝勾表示确认，后续延伸不会删除历史确认。力度为同向柱面积比，1 类与入中枢笔比，其余与前一同向笔比。参考失效位仅供观察。关闭买卖点可只看价格分型，切换副图不改变判定。缠论标记仅供观察，不下单；通知仅来自开启的预警指标。</p>
+            <p><b class="short">顶空汇总</b>　自选表下的五周期矩阵显示当前标的各周期最近的缠论买卖点和中枢位置。「本根触发」只指这个周期刚收完的 K 线。「几根前」表示历史信号。点击卡片查看对应图表，紫色虚线标出被跌破的预警低点。日线按币安 UTC 零点划分，北京时间 08:00 收盘。</p>
             <p><b>顶空</b>　深度顶部预警后，等 1 至 3 根内首次收盘跌破预警低点。冲顶前三根高低点都连续抬升时跳过。新深度预警、收盘超过形态高点或数据中断会取消等待。只标出确认收盘，不回标到最高点。五周期独立计算。只有 4H 在 Freqtrade 内做过原策略对照。卡片仅供观察，声音和桌面提醒仅针对当前周期和模式，信号不代表成交。</p>
             <p><b>顶空研究</b>　环境取触发时最近 64 根已收盘行情。20 根均线比 6 根前抬高超过 0.5 倍 ATR（14）且收盘在均线上方，记作上涨中。下跌中相反，其他情况记作震荡。跳过上涨中的对照也跳过历史不足的信号。样本外方向误差和校准均通过验证后，才允许对验证期之后的新信号显示模型估计。历史下跌次数和交易胜率分别统计。</p>
-            <p><b>本根上涨中 / 本根下跌中</b>　报价旁比较最新价和当前 K 线开盘价。相等时显示 0.00%。切换周期后按新周期重算。图上的顶和底记录当时的局部高低点，以后出现更高价或更低价也不改名、不变灰。顶底不保证反转。</p>
+            <p><b>顶部报价</b>　报价旁显示交易所 24 小时涨跌幅，跟随所选合约，不随 K 线周期重算。图上的顶和底记录当时的局部高低点，以后出现更高价或更低价也不改名、不变灰。顶底不保证反转。</p>
             <p>顶旁是高点价格，底旁是低点价格，涨跌趋势旁是确认时的收盘价。横轴为开盘时间，确认记录显示收盘时间。点击图上标记可查高低点的原始时间和确认收盘价。</p>
-            <p><b>布林顶底（默认）</b>　主图按最近 20 根收盘价的均值加减 2 倍总体标准差画线，未收盘时随报价更新。隐藏线条不影响提醒。「原分型」保留此前的 KDJ 拐头和背离标记。</p>
+            <p><b>布林顶底（默认）</b>　主图按最近 20 根收盘价的均值加减 2 倍总体标准差画线，未收盘时随报价更新。关闭布林预警会一起隐藏三轨、预警标记并暂停该指标的提醒，不改变所选策略。「原分型」保留此前的 KDJ 拐头和背离标记。</p>
             <p><b>盘中预警</b>　本根开盘时确定上下预警位。价格须突破前 24 根高点或低点、触及上一根布林外轨、离本根开盘至少 0.5 倍均幅，且本根振幅达到前 12 根平均振幅的 1.5 倍。首次触发显示空心菱形。连续触发同一侧时，等 3 根未达到条件才重新提醒。盘中触及后仍可能沿轨运行。</p>
             <p><b>预警回放</b>　数字是预警位，行情可能已经越过该价。标注「这根」的时间指触发所在 K 线的开盘时间。标注「提醒」的时间是本次监控首次发现信号的时间，详情可查看对应报价。切换合约、周期或重载页面会清除本次监控时间，保留行情还原的历史预警，包括未确认的记录。选择次根确认的顶底时，「全部标记」还会显示对应的前一根预警（如有）。</p>
             <p><b>顶和底</b>　还需对应影线至少 0.5 倍均幅，收盘从极值收回至少 0.75 倍均幅且回到相应外轨内侧。当根收回至少 60% 振幅就标记。否则仅再等 1 根，要求未越过极值、收回至少一半振幅且收盘继续反向移动。标记在实际确认时出现。冷却只限制盘中提醒。</p>
@@ -184,12 +155,28 @@
             <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a>
           </footer>
             </div></details>
-            <div id="panes" class="switches" role="group" aria-label="选择动能副图">
-              <button data-pane="macd" aria-pressed="false" title="MACD（12、26、9）· 蓝线 DIF，橙线 DEA，柱高为 DIF 减 DEA">MACD</button>
-              <button data-pane="kdj" aria-pressed="true">KDJ</button>
-              <button data-pane="rsi" aria-pressed="false">RSI</button>
-              <button data-pane="off" aria-pressed="false">关</button>
-            </div>
+            <details id="alert-options"><summary>预警设置</summary><div class="alert-options-body">
+        <div id="alert-rules" class="switches" role="group" aria-label="预警模式，影响图表和通知">
+          <button data-mode="important" aria-pressed="true" title="默认使用布林顶底，可切换原分型对照">重要顶底</button>
+          <button data-mode="short" aria-pressed="false" title="深度顶部后 1 至 3 根首次收盘跌破，过滤连续上涨">顶空</button>
+          <button data-mode="deep" aria-pressed="false" title="4H 价格行为，收回至少 1 倍均幅">4H 深度</button>
+          <button data-mode="classic" aria-pressed="false" title="4H 价格行为，扫高回落、扫低收回或次根反转">4H 原版</button>
+        </div>
+              <div id="method" class="switches" role="group" aria-label="重要顶底的识别方法">
+                <button data-method="boll" aria-pressed="true">布林顶底</button>
+                <button data-method="important" aria-pressed="false">原分型</button>
+              </div>
+              <select id="stages" aria-label="筛选预警阶段">
+                <option value="all" data-stage="all">全部标记</option>
+                <option value="band" data-stage="band">只看顶底</option>
+                <option value="risk" data-stage="risk">预警回放</option>
+                <option value="local" data-stage="local">顶底分型</option>
+                <option value="turn" data-stage="turn">KDJ 拐头</option>
+                <option value="strong" data-stage="strong">K 值背离</option>
+                <option value="trend" data-stage="trend">趋势确认</option>
+              </select>
+              <button id="risk-switch" aria-pressed="true" title="当前合约和周期，触及预警位且振幅达标后提醒">盘中预警开</button>
+            </div></details>
           </div>
         </div>
         <div class="chart-stage" id="chart-stage">
@@ -207,6 +194,17 @@
             <span id="leg-key">虚线末笔可延伸</span><span id="zone-key">笔中枢</span>
           </div>
         </div>
+        <div class="foot" id="chart-footer">
+          <div id="ranges" class="switches" role="group" aria-label="显示时间段"></div>
+          <div id="compact-tf-fallback" hidden></div>
+          <div class="foot-meta">
+            <span id="closed">正在核对收盘</span>
+            <span id="preview" role="status" hidden></span>
+            <span id="next"></span><span id="quality" hidden></span>
+            <time id="clock" aria-label="北京时间"></time>
+            <button id="latest">回到最新</button>
+          </div>
+        </div>
         <details id="quant-drawer" open hidden>
           <summary>策略测试器 · 模拟成交</summary>
           <div class="quant-body">
@@ -222,17 +220,6 @@
             <div id="trade-history" role="group" aria-label="点击模拟成交定位开仓 K 线"></div>
           </div>
         </details>
-        <div class="foot" id="chart-footer">
-          <div id="ranges" class="switches" role="group" aria-label="显示时间段"></div>
-          <div id="compact-tf-fallback" hidden></div>
-          <div class="foot-meta">
-            <span id="closed">正在核对收盘</span>
-            <span id="preview" role="status" hidden></span>
-            <span id="next"></span><span id="quality" hidden></span>
-            <time id="clock" aria-label="北京时间"></time>
-            <button id="latest">回到最新</button>
-          </div>
-        </div>
       </section>
       <aside id="sidebar" aria-label="自选行情与当前品种">
         <div class="watch-head"><h2>自选表</h2>

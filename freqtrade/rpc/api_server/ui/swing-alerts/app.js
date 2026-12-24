@@ -2,17 +2,19 @@ import { CandlestickSeries, HistogramSeries, LineSeries, LineStyle, createChart 
 import {
   chartView, drawQuantOverlay, quantSummary, areaText, chanSummary, activePullback, chanBadges, chaseText, chanPointLabel,
   alertOverlay, chanMarkers, chanOverlay, chartLabel, followUp, freshCloses, heading, modeAlerts,
-  labelPrice, liveMove, macdColor, markersAt, markerTime, newChanFractals, pattern, pendingAlert,
-  divergencePoints, duration, filterSignals, isStructure, keyOf, momentumNote, pollDelay, review,
-  shortSummary, studyPane, studyPoints, summarize, tone, views, visibleWindow,
+  labelPrice, macdColor, markersAt, markerTime, newChanFractals, pattern, pendingAlert,
+  divergencePoints, duration, indicatorSelection, isStructure, keyOf, momentumNote, pollDelay, review,
+  shortSummary, studyPoints, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, pivotKey, warningOutcome,
-  currentPanel, panelFromQuery, panelState, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
-} from './signals.js?v=watchlist-drawer';
+  panelFromQuery, bollFromQuery, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
+} from './signals.js?v=strategies-118';
 import { localLogin } from './session.js';
 
 const byId = id => document.getElementById(id);
 const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
-const symbol = byId('symbol');
+const defaultSymbols = ['ETHUSDT', 'BTCUSDT', 'SOLUSDT', 'BNBUSDT', 'SKHYNIXUSDT', 'MUUSDT', 'SNDKUSDT', 'NVDAUSDT', 'ANTUSDT'];
+let activeSymbol = defaultSymbols[0];
+const symbolBadge = byId('active-symbol-badge');
 const login = byId('login');
 const connection = byId('connection');
 const embedded = window.frameElement?.id === 'ft-swing-viewer';
@@ -25,6 +27,8 @@ try { sidebarHidden = sidebarCollapsed(localStorage.getItem(sidebarKey)); } catc
 function applySidebar() {
   workspace.classList.toggle('sidebar-collapsed', sidebarHidden);
   sidebar.inert = sidebarHidden;
+  symbolBadge.setAttribute('aria-expanded', String(!sidebarHidden));
+  symbolBadge.title = sidebarHidden ? '展开自选表，切换合约' : '当前合约 · 在右侧自选表切换';
   const fallback = byId('compact-tf-fallback');
   fallback.hidden = !sidebarHidden;
   (sidebarHidden ? fallback : byId('matrix-slot')).append(byId('short-grid'));
@@ -38,6 +42,10 @@ sidebarToggle.onclick = () => {
   sidebarHidden = !sidebarHidden;
   applySidebar();
   try { localStorage.setItem(sidebarKey, sidebarHidden ? '1' : '0'); } catch { /* storage unavailable */ }
+};
+symbolBadge.onclick = () => {
+  if (sidebarHidden) sidebarToggle.click();
+  (sidebar.querySelector('tr[data-active="true"] th button') ?? byId('watchlist-add-btn')).focus();
 };
 const timeOptions = {
   timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
@@ -148,22 +156,21 @@ const drawChan = chanOverlay(chart, candles, price, rows => {
   badgeLayer.replaceChildren(...badges.nested.map(makeBadge));
   if (badges.early) badgeLayer.append(makeBadge(badges.early));
 });
-const initialPanel = panelFromQuery(location.search);
-let inChan = initialPanel !== 'boll';
-const detailOpen = { boll: true, chan: false };
+let strategy = panelFromQuery(location.search);
+let storedBoll;
+try { storedBoll = localStorage.getItem('swing:boll-overlay'); } catch { /* session only */ }
+let showBoll = bollFromQuery(location.search, storedBoll);
 const inspector = byId('inspector');
-inspector.open = detailOpen[initialPanel] ?? false;
 const chanLayers = { advance:true, strokes: true, zones: true, confirm: true, all: false, levels: true, points: true, power: false };
-let chanView = initialPanel === 'quant' ? 'quant' : 'focus', tradeId = null, hits = [];
-const reviewing = () => inChan && chanView === 'quant';
+let tradeId = null, hits = [];
+const reviewing = () => strategy === 'quant';
 const quantLayers = {trades:true, vetoed:true, tradeLevels:true, background:false};
 const tip = element('div', '', 'quant-tip');
 tip.hidden = true;
 byId('chart').append(tip);
-const currentView = () => chartView(data, chanView, chanLayers.all);
+const currentView = () => chartView(data, reviewing() ? 'quant' : 'focus', chanLayers.all);
 const chanSeen = new Map();
-let chanPane = 'off';
-const chartDescription = byId('chart').getAttribute('aria-label');
+let pane = 'kdj';
 const guideOptions = {
   color: '#6639a5', lineWidth: 2, lineStyle: LineStyle.Dashed, pointMarkersVisible: true,
   pointMarkersRadius: 3, priceLineVisible: false, lastValueVisible: false,
@@ -178,17 +185,15 @@ let timeframe = '4h';
 let span = views[timeframe][1][0];
 let rangeAnchor;
 let stage = 'all';
-let mode = byId('modes').querySelector('[aria-pressed="true"]').dataset.mode;
+let mode = byId('alert-rules').querySelector('[aria-pressed="true"]').dataset.mode;
 let mode4h = mode;
 let method = 'boll';
-let showBands = true, warnLive = true;
-const signalMode = () => inChan ? 'price' : mode === 'important' ? method : mode;
-const currentPane = () => inChan ? chanPane : studyPane(mode, pane);
-const watching = () => signalMode() === 'boll' && warnLive;
+let warnLive = true;
+const signalMode = () => mode === 'important' ? method : mode;
+const watching = () => showBoll && warnLive;
 // Only actual notices from this market in this open viewer. Never infer a
 // historical intrabar time from a completed candle.
 const observed = new Map();
-let pane;
 let activePane = 'off';
 let studies = [];
 let readings = new Map();
@@ -268,7 +273,7 @@ for (const button of byId('short-grid').querySelectorAll('button[data-tf]')) {
       byId('latest').click();
       return;
     }
-    selectTimeframe(tf, !inChan && mode === 'short');
+    selectTimeframe(tf);
   };
   shortTiles.set(tf, { button, detail, context, label: name.textContent, sig: '' });
 }
@@ -276,14 +281,14 @@ for (const button of byId('short-grid').querySelectorAll('button[data-tf]')) {
 function shortGrid(now) {
   for (const [tf, tile] of shortTiles) {
     const { button, detail, context } = tile;
-    const item = (inChan ? chanSummary : shortSummary)(shortSnapshots.get(tf), symbol.value, tf, now);
+    const item = chanSummary(shortSnapshots.get(tf), activeSymbol, tf, now);
     const problem = shortErrors.get(tf);
     const pressed = tf === timeframe;
     let title, detailText, side = '', contextText = '';
     if (!item) {
       detailText = problem ? '未更新' : '待更新';
       title = problem || tile.label + ' · 正在核对收盘';
-    } else if (inChan) {
+    } else {
       const p = item.latest;
       side = p?.side ?? '';
       detailText = p ? chanPointLabel(p) + ' ' + quoteText(p.extreme) : '无买卖点';
@@ -291,16 +296,8 @@ function shortGrid(now) {
       title = p ? tile.label + ' · ' + chanPointLabel(p) + ' ' + price(p.extreme) + ' · ' + item.position + ' · ' + stamp(p.confirmed_at) +
         ' 收盘确认 ' + price(p.confirm_price) + ' · 参考失效 ' + price(p.invalidation_price) :
         tile.label + ' · ' + item.position + ' · 暂无买卖点';
-    } else if (item.age == null) {
-      detailText = '未触发';
-      title = tile.label + ' · 本段未触发';
-    } else {
-      const age = item.age === 0 ? '本根触发' : item.age + ' 根前';
-      detailText = '顶空 ' + quoteText(item.latest.price);
-      contextText = age;
-      title = tile.label + ' · ' + age + ' · ' + stamp(item.latest.closed_at) + ' 收盘 ' + price(item.latest.price);
     }
-    const current = item?.age === 0;
+    const current = !!item?.latest && item.latest.confirmed_at === shortSnapshots.get(tf)?.closed_through;
     const sig = JSON.stringify([title, detailText, contextText, side, pressed, !!problem, current]);
     if (tile.sig === sig) continue;
     tile.sig = sig;
@@ -320,9 +317,9 @@ function shortGrid(now) {
 // new close, with the same session, abort signal and symbol as the chart.
 function refreshShorts(now, signal) {
   for (const tf of shortTiles.keys()) {
-    if (tf === timeframe || shortSummary(shortSnapshots.get(tf), symbol.value, tf, now)) continue;
+    if (tf === timeframe || shortSummary(shortSnapshots.get(tf), activeSymbol, tf, now)) continue;
     getData(signal, tf, true).then(result => {
-      if (signal.aborted || result.symbol !== symbol.value) return;
+      if (signal.aborted || result.symbol !== activeSymbol) return;
       shortSnapshots.set(tf, result);
       shortErrors.delete(tf);
       shortGrid(Math.max(result.as_of, now));
@@ -341,7 +338,7 @@ const isoDay = seconds => new Date(seconds * 1000).toISOString().slice(0, 10);
 function renderLab() {
   const report = data?.research;
   const ok = report?.state === 'ok';
-  byId('lab-market').textContent = symbol.value.slice(0, -4) + ' / USDT';
+  byId('lab-market').textContent = activeSymbol.slice(0, -4) + ' / USDT';
   byId('lab-body').hidden = !ok;
   byId('lab-rows').replaceChildren();
   byId('lab-regimes').replaceChildren();
@@ -389,7 +386,7 @@ function error(message = '') {
 
 function renderBands() {
   for (const { key, series } of bandSeries) {
-    series.setData(!inChan && showBands && data ? Array.from(data.boll.lines,
+    series.setData(showBoll && data ? Array.from(data.boll.lines,
       ([time, row]) => ({ time, value: row[key] })) : []);
   }
 }
@@ -397,7 +394,7 @@ function renderBands() {
 let riskSig = '';
 function renderRisk() {
   const node = byId('risk-levels');
-  const bollMode = signalMode() === 'boll';
+  const bollMode = showBoll;
   node.hidden = byId('risk-switch').hidden = !bollMode;
   if (!bollMode) return;
   const levels = data?.boll?.levels;
@@ -451,7 +448,7 @@ function readout() {
     '开 ' + price(bar.open), '高 ' + price(bar.high), '低 ' + price(bar.low),
     '收 ' + price(bar.close),
   ];
-  if (!inChan) pieces.push('量 ' + volume.format(bar.volume));
+  pieces.push('量 ' + volume.format(bar.volume));
   const bands = band ? bandSeries.map(({ key, label, color }) => ({
     key, color, text: label + ' ' + price(band[key]),
   })) : null;
@@ -467,7 +464,7 @@ function readout() {
         Array.isArray(data.macd) ? 'MACD 需要 34 根连续的已收盘 K 线' : '当前行情服务未提供 MACD 数据';
     } else {
       labels = (macd ? macdIndicators : indicators).flatMap(([name, color], i) => {
-        if (inChan && !layouts[activePane].indexes.includes(i)) return [];
+        if (!layouts[activePane].indexes.includes(i)) return [];
         return [{ text: name + ' ' + values[i].toFixed(macd ? 4 : 1),
           color: color ?? macdColor(values[i]) }];
       });
@@ -476,12 +473,12 @@ function readout() {
     }
   }
   const sig = JSON.stringify([bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume,
-    bar.time === data.closed_through, inChan, showBands, bands, bandTag, labels, note, study]);
+    bar.time === data.closed_through, showBoll, bands, bandTag, labels, note, study]);
   if (sig === readoutSig) return;
   readoutSig = sig;
   byId('readout').replaceChildren(...pieces.map(t => element('span', t)));
   const valuesNode = byId('band-values');
-  valuesNode.hidden = !showBands;
+  valuesNode.hidden = !showBoll;
   if (bands) {
     valuesNode.replaceChildren(...bands.map(({ key, color, text }) => {
       const node = element('b', text, key);
@@ -506,7 +503,7 @@ function readout() {
 }
 
 function renderStudy() {
-  const next = currentPane();
+  const next = pane;
   const macd = next === 'macd';
   if (next !== activePane) {
     if (kGuide) chart.removeSeries(kGuide);
@@ -551,7 +548,7 @@ function renderStudy() {
 }
 
 function drawDivergence() {
-  const show = !inChan && isStructure(mode) && readings.has(selected?.comparison?.time);
+  const show = showBoll && isStructure(mode) && readings.has(selected?.comparison?.time);
   const guide = divergencePoints(show ? selected : null);
   priceGuide.setData(guide.price);
   kGuide?.setData(guide.k);
@@ -590,12 +587,17 @@ function renderRanges() {
   }
 }
 
-function visibleAlerts() {
-  if (reviewing()) return [];
-  if (inChan) return chanMarkers(currentView(), chanLayers.all, 'all', chanLayers.points);
-  return filterSignals(data, signalMode(), stage, 'all');
+const currentIndicators = () => indicatorSelection(data, signalMode(), stage, showBoll);
+function visibleAlerts(markers = currentIndicators().markers) {
+  const strategyMarkers = reviewing() ? [] : chanMarkers(currentView(), chanLayers.all, 'all', chanLayers.points);
+  return strategyMarkers.concat(markers);
 }
-
+function liveIndicatorAlerts() {
+  if (!showBoll || !live || !data) return [];
+  const risks = watching() && ['all', 'risk'].includes(stage) ? data.boll.live : [];
+  const preview = pendingAlert(data, mode);
+  return preview ? [...risks, preview] : risks;
+}
 function selectedWarning() {
   if (!watching() || stage !== 'all' || selected?.stage !== 'band' || !selected.delay_bars) return;
   return data.boll.warnings.find(s => pivotKey(s) === pivotKey(selected));
@@ -603,18 +605,13 @@ function selectedWarning() {
 
 function drawAlerts() {
   const alerts = visibleAlerts();
-  const shown = inChan ? currentView() : null;
+  const shown = currentView();
   const layers = reviewing() ? {zones:quantLayers.background, strokes:quantLayers.background} : chanLayers;
-  const latest = inChan && live ? activePullback(data, selected, bars.at(-1)?.close) : null;
+  const latest = !reviewing() && live && selected?.stage === 'fractal' ? activePullback(data, selected, bars.at(-1)?.close) : null;
   const badges = chanBadges(shown, layers, price, stamp, live);
   drawChan(shown?.chan_price, layers, selected?.point, latest, badges,
     barsByTime);
   showConfirmation(selected, latest);
-  if (inChan) {
-    byId('preview').hidden = true;
-    draw(bars, alerts, keyOf(selected), chanLayers.confirm);
-    return;
-  }
   renderRisk();
   const prior = selectedWarning();
   if (prior) {
@@ -625,24 +622,22 @@ function drawAlerts() {
       alerts.push({ ...prior, labelSide: -1 });
     }
   }
-  if (watching() && live && data && ['all', 'risk'].includes(stage)) {
-    alerts.push(...data.boll.live);
-  }
-  const candidate = live ? pendingAlert(data, mode) : null;
+  const liveMarkers = liveIndicatorAlerts();
+  alerts.push(...liveMarkers);
+  const candidate = liveMarkers.find(marker => marker.pending && marker.stage !== 'risk');
   const show = !!candidate;
   byId('preview').hidden = !show;
   if (show) {
-    alerts.push(candidate);
     byId('preview').className = candidate.side;
     byId('preview').textContent = chartLabel(candidate);
   }
-  draw(bars, alerts, keyOf(selected));
+  draw(bars, alerts, keyOf(selected), !reviewing() && chanLayers.confirm);
 }
 
 function reportState(fresh = false, reset = false) {
   if (!embedded || !live) return;
-  if (inChan) {
-    tellHost('state', { text: data.symbol.slice(0, -4) + ' ' + timeframe + ' · 缠论看图', state: '', reset });
+  if (!showBoll) {
+    tellHost('state', { text: data.symbol.slice(0, -4) + ' ' + timeframe + ' · 预警已关', state: '', reset });
     return;
   }
   const pending = (watching() && data.boll.live.at(-1)) || pendingAlert(data, mode);
@@ -658,14 +653,14 @@ function reportState(fresh = false, reset = false) {
 
 function updateSummary(alerts) {
   if (!data) return;
-  if (inChan) {
-    const geom = data.chan_price;
-    byId('stats').hidden = byId('quality').hidden = true;
-    setText(byId('closed'), stamp(data.closed_through) + ' 收盘 · 提醒暂停');
-    setText(byId('chan-count'), geom ?
+  const geom = data.chan_price;
+  setText(byId('chan-count'), geom ?
       geom.fractals.length + ' 个分型 · ' + geom.strokes.length + ' 笔 · ' + geom.zones.length + ' 个笔中枢' :
       '请重启本地看板以加载缠论数据');
-    setText(byId('chan-note'), !geom ? '' : chanLayers.all ? '全部分型' : '精选 A 级买卖点');
+  setText(byId('chan-note'), !geom ? '' : chanLayers.all ? '全部分型' : '精选 A 级买卖点');
+  if (!showBoll) {
+    byId('stats').hidden = byId('quality').hidden = true;
+    setText(byId('closed'), stamp(data.closed_through) + ' 收盘 · 预警已关');
     return;
   }
   const last = modeAlerts(data, signalMode()).at(-1);
@@ -740,7 +735,7 @@ function explainStructure(s) {
 let confirmSig = '';
 function showConfirmation(s, latest) {
   const strip = byId('chan-confirmation');
-  const visible = inChan && s?.stage === 'fractal' && (chanLayers.confirm || s.point || chanLayers.power);
+  const visible = !reviewing() && s?.stage === 'fractal' && (chanLayers.confirm || s.point || chanLayers.power);
   if (!visible) {
     if (confirmSig) {
       confirmSig = '';
@@ -782,11 +777,11 @@ function inspect(alert, locate = false) {
   const title = byId('selected');
   title.className = tone(alert);
   setText(title, alert ? chartLabel(alert) + ' ' + price(labelPrice(alert)) :
-    inChan ? '分型详情' : '预警详情');
+    '标记详情');
   for (const id of ['follow', 'momentum', 'divergence']) setText(byId(id), '');
   byId('review').hidden = true;
   if (!alert) {
-    setText(byId('explanation'), inChan ? '当前筛选范围内暂无已确认分型。' : '当前筛选范围内暂无已收盘预警。');
+    setText(byId('explanation'), '当前视图暂无已确认标记。');
     return;
   }
   const top = alert.side === 'top';
@@ -887,7 +882,6 @@ function updateQuantSummary() {
 
 let tradeSig = '';
 function tradeHistory() {
-  selected = null;
   const q = data?.quant_overlay;
   const trades = q?.trades ?? [];
   const active = trades.find(t => t.id === tradeId) ?? trades.at(-1);
@@ -917,12 +911,17 @@ function tradeHistory() {
   drawAlerts();
 }
 
+function newestMarker(alerts) {
+  return alerts.reduce((a, b) => !a || b.closed_at > a.closed_at ? b : a, null);
+}
 function updateSelection(reset = false) {
-  if (reviewing()) return tradeHistory();
-  const alerts = visibleAlerts();
-  updateSummary(alerts);
+  const { sample, markers } = currentIndicators();
+  const alerts = visibleAlerts(markers);
+  updateSummary(sample);
   const selectedKey = keyOf(selected);
-  inspect((!reset && alerts.find(s => keyOf(s) === selectedKey)) || alerts.at(-1));
+  const latest = newestMarker(alerts);
+  inspect((!reset && alerts.find(s => keyOf(s) === selectedKey)) || latest);
+  if (reviewing()) tradeHistory();
 }
 
 function display(result) {
@@ -931,15 +930,18 @@ function display(result) {
     ({ time, open, high, low, close, volume }));
   barsByTime = new Map(bars.map(b => [b.time, b]));
   result.boll = bollingerStudy(bars, result.closed_through, result.seconds);
-  const closes = freshCloses(data, result, signalMode());
+  const closes = showBoll ? freshCloses(data, result, signalMode()) : [];
+  if (showBoll && signalMode() !== 'boll') {
+    closes.push(...freshCloses(data, result, 'boll').filter(s => s.stage === 'band'));
+  }
   const risks = watching() && live ? freshBandRisks(data, result, observed) : [];
   for (const [key, notice] of observed) if (notice.at < bars[0].time) observed.delete(key);
   for (const risk of risks) observed.set(pivotKey(risk), { at: result.as_of, price: risk.price });
   live = true;
   const changed = first || result.closed_through !== data.closed_through ||
     result.lower_missing !== data.lower_missing;
-  const followChan = inChan && changed && keyOf(selected) === keyOf(visibleAlerts().at(-1));
-  if (inChan && changed) {
+  const followChan = !reviewing() && changed && keyOf(selected) === keyOf(newestMarker(visibleAlerts()));
+  if (!reviewing() && changed) {
     const seen = Date.now();
     for (const s of newChanFractals(data, result)) {
       if (!chanSeen.has(keyOf(s))) chanSeen.set(keyOf(s), seen);
@@ -951,13 +953,9 @@ function display(result) {
   data = result;
   const bot = data.paper_bot;
   setText(byId('source'), bot ?
-    '模拟盘 · ' + bot.strategy + (bot.state === 'running' ? ' · 运行中' : ' · ' + bot.state) :
+    '模拟盘 · ' + bot.strategy + ' · ' + timeframe + (bot.state === 'running' ? ' · 运行中' : ' · ' + bot.state) :
     '币安永续 · ' + timeframe);
   const last = bars.at(-1);
-  const move = liveMove(last);
-  setText(byId('last'), price(last.close));
-  setText(byId('change'), move.text);
-  byId('last').className = byId('change').className = move.tone;
   setText(byId('next'), '下次收盘 ' + stamp(data.closed_through + data.seconds));
   const vol = b => ({ time: b.time, value: b.volume, color: b.close >= b.open ? up + '88' : down + '88' });
   if (changed) {
@@ -976,7 +974,7 @@ function display(result) {
     candles.update(last);
     volumes.update(vol(last));
     const band = data.boll.lines.get(last.time);
-    if (!inChan && showBands && band) {
+    if (showBoll && band) {
       for (const { key, series } of bandSeries) series.update({ time: last.time, value: band[key] });
     }
     if (researchChanged) {
@@ -1054,7 +1052,7 @@ desktopButton.onclick = async () => {
 
 async function getData(signal, tf = timeframe, shortOnly = false) {
   if (!shortOnly) syncLogin();
-  const query = new URLSearchParams({ symbol: symbol.value, timeframe: tf, breaches: 'false' });
+  const query = new URLSearchParams({ symbol: activeSymbol, timeframe: tf, breaches: 'false' });
   query.set('structure', 'true');
   if (reviewing() && !shortOnly) query.set('quant','true');
   query.set('stroke_mode', byId('stroke-mode').value);
@@ -1080,7 +1078,7 @@ async function getData(signal, tf = timeframe, shortOnly = false) {
   }
   const result = await response.json();
   if (!response.ok) throw new Error(result.detail || '行情暂时不可用。');
-  if (!shortSummary(result, symbol.value, tf, result.as_of)) {
+  if (!shortSummary(result, activeSymbol, tf, result.as_of)) {
     throw new Error('顶空行情尚未同步，请稍后刷新。');
   }
   if (shortOnly) return result;
@@ -1099,7 +1097,7 @@ async function refresh() {
   byId('refresh').disabled = true;
   try {
     const result = await getData(request.signal);
-    if (request.signal.aborted || result.symbol !== symbol.value) return;
+    if (request.signal.aborted || result.symbol !== activeSymbol) return;
     error();
     display(result);
     shortSnapshots.set(timeframe, result);
@@ -1116,11 +1114,9 @@ async function refresh() {
     const now = Math.floor(Date.now() / 1000);
     if (login.hidden) refreshShorts(now, request.signal);
     else shortGrid(now);
-    byId('change').textContent = '';
-    byId('last').className = '';
     drawAlerts();
     if (data) byId('source').textContent = '上次行情 · 等待恢复';
-    tellHost('state', { text: symbol.value.slice(0, -4) + ' · 提醒暂停', state: 'error', reset: true });
+    tellHost('state', { text: activeSymbol.slice(0, -4) + ' · 提醒暂停', state: 'error', reset: true });
     connection.dataset.state = 'error';
     connection.textContent = data ? stamp(data.as_of) + ' 后未更新 · 提醒暂停' : '提醒暂停';
     error(e.message + (data ? ' 图表保留上次成功获取的数据。' : ''));
@@ -1164,8 +1160,7 @@ function switches(id, select) {
 }
 switches('lab-switch', item => { labVariant = item.variant; renderLab(); });
 switches('panes', item => {
-  if (inChan) chanPane = item.pane;
-  else pane = item.pane;
+  pane = item.pane;
   renderStudy();
 });
 const moreToggle = byId('more-toggle');
@@ -1193,34 +1188,25 @@ document.addEventListener('keydown', event => {
     moreToggle.focus();
   }
 });
-for (const tab of byId('chart-types').querySelectorAll('button')) {
-  tab.onclick = () => {
-    const target = tab.dataset.chart === 'chan' ? (tab.dataset.view === 'quant' ? 'quant' : 'chan') : 'boll';
-    selectPanel(target);
+const strategyTabs = [...byId('chart-types').querySelectorAll('[data-strategy]')];
+for (const [i, tab] of strategyTabs.entries()) {
+  tab.onclick = () => selectPanel(tab.dataset.strategy);
+  tab.onkeydown = event => {
+    const next = { ArrowRight: 1 - i, ArrowLeft: 1 - i, Home: 0, End: 1 }[event.key];
+    if (next == null) return;
+    event.preventDefault(); strategyTabs[next].focus(); strategyTabs[next].click();
   };
 }
 function selectPanel(panel) {
-  if (currentPanel(inChan, chanView) === panel) return;
-  const wasReview = reviewing();
-  if (!wasReview) detailOpen[currentPanel(inChan, chanView)] = inspector.open;
-  inspector.open = detailOpen[panel] ?? false;
-  const state = panelState(panel);
-  inChan = state.inChan;
-  chanView = state.chanView;
+  if (strategy === panel) return;
+  strategy = panel;
   const url = new URL(location.href);
-  if (state.view) url.searchParams.set('view', state.view);
-  else url.searchParams.delete('view');
+  url.searchParams.set('view', panel);
   window.history.replaceState(null, '', url);
   setMore(false);
-  byId('chart-details').open = false;
-  shortGrid(data?.as_of ?? Math.floor(Date.now() / 1000));
+  byId('chart-details').open = inspector.open = false;
   syncMode();
-  renderBands();
-  renderStudy();
-  byId('toast').querySelector('button').click();
-  if (wasReview || reviewing()) changeMarket();
-  else updateSelection(true);
-  reportState(false, true);
+  changeMarket();
 }
 byId('stroke-mode').onchange = () => {
   shortSnapshots.clear();
@@ -1259,11 +1245,21 @@ for (const button of byId('chan-tools').querySelectorAll('[data-layer]')) {
     }
   };
 }
-byId('bands').onclick = () => {
-  showBands = !showBands;
-  byId('bands').setAttribute('aria-pressed', String(showBands));
+byId('toggle-boll-alerts').onclick = () => {
+  showBoll = !showBoll;
+  try { localStorage.setItem('swing:boll-overlay', showBoll ? '1' : '0'); } catch { /* session only */ }
+  // Retire legacy explicit overlay links once the user makes their own choice.
+  const url = new URL(location.href);
+  if (['boll', 'bands', 'alerts'].includes(url.searchParams.get('view'))) {
+    url.searchParams.set('view', strategy);
+    window.history.replaceState(null, '', url);
+  }
+  byId('toast').querySelector('button').click();
+  syncMode();
   renderBands();
   readout();
+  updateSelection();
+  reportState(false, true);
 };
 byId('risk-switch').onclick = () => {
   warnLive = !warnLive;
@@ -1288,19 +1284,18 @@ byId('stages').onchange = event => {
   if (stage !== 'all' && selected) range(selected.time);
 };
 function syncMode() {
-  const panel = currentPanel(inChan, chanView);
-  document.body.classList.toggle('chan-view', inChan);
   document.body.classList.toggle('quant-view', reviewing());
-  for (const b of byId('chart-types').querySelectorAll('button')) {
-    const target = b.dataset.chart === 'chan' ? (b.dataset.view === 'quant' ? 'quant' : 'chan') : 'boll';
-    const active = target === panel;
-    b.setAttribute('aria-selected', String(active));
+  for (const tab of strategyTabs) {
+    const active = tab.dataset.strategy === strategy;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
   }
-  for (const id of ['chan-tools', 'chan-key', 'chan-summary']) byId(id).hidden = !inChan;
-  byId('alert-tools').hidden = inChan;
-  byId('short-grid').setAttribute('aria-label', inChan ? '各周期最近买卖点，点击切换周期' : '各周期顶空信号，点击切换周期');
-  byId('chart').setAttribute('aria-label', inChan ?
-    '缠论 K 线图。顶底标在极值处，打开确认信号后蓝勾标在确认 K 线的收盘价。' : chartDescription);
+  for (const id of ['chan-tools', 'chan-key', 'chan-summary']) byId(id).hidden = reviewing();
+  byId('toggle-boll-alerts').setAttribute('aria-pressed', String(showBoll));
+  byId('lab').hidden = byId('alert-options').hidden = !showBoll;
+  if (!showBoll) byId('alert-options').open = false;
+  byId('short-grid').setAttribute('aria-label', '各周期最近买卖点，点击切换周期');
+  byId('chart').setAttribute('aria-label', '缠论 K 线图，顶底标在极值处，确认信号标在确认收盘。');
   byId('quant-tools').hidden = !reviewing();
   byId('quant-drawer').hidden = !reviewing();
   byId('trade-info').hidden = !reviewing() || timeframe !== '5m';
@@ -1308,12 +1303,9 @@ function syncMode() {
   if (reviewing()) {
     byId('chart').setAttribute('aria-label', '5 分钟模拟交易轨迹和风控拦截');
   }
-  volumes.applyOptions({ visible: !inChan });
-  candles.priceScale().applyOptions({ scaleMargins: { top: 0.16, bottom: inChan ? 0.2 : 0.28 } });
-  const bollMode = signalMode() === 'boll';
-  byId('stages').hidden = !isStructure(mode) || inChan;
+  byId('stages').hidden = !isStructure(mode);
   byId('method').hidden = mode !== 'important';
-  byId('risk-switch').hidden = byId('risk-levels').hidden = !bollMode;
+  byId('risk-switch').hidden = byId('risk-levels').hidden = !showBoll;
   for (const [tf, tile] of shortTiles) {
     const pressed = String(tf === timeframe);
     if (tile.button.getAttribute('aria-pressed') !== pressed) {
@@ -1322,18 +1314,18 @@ function syncMode() {
     }
   }
   for (const b of byId('panes').querySelectorAll('button')) {
-    b.setAttribute('aria-pressed', String(b.dataset.pane === currentPane()));
+    b.setAttribute('aria-pressed', String(b.dataset.pane === pane));
   }
-  for (const b of byId('modes').querySelectorAll('button')) {
+  for (const b of byId('alert-rules').querySelectorAll('button')) {
     b.hidden = timeframe !== '4h' && ['classic', 'deep'].includes(b.dataset.mode);
     b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
   }
   renderRanges();
   if (!isStructure(mode)) stage = 'all';
   const stages = byId('stages');
+  const ruleStages = signalMode() === 'boll' ? ['all', 'trend', 'risk', 'band'] : null;
   for (const option of stages.options) {
-    option.hidden = !['all', 'trend'].includes(option.value) &&
-      (['risk', 'band'].includes(option.value) !== bollMode);
+    option.hidden = ruleStages ? !ruleStages.includes(option.value) : ['risk', 'band'].includes(option.value);
   }
   if (stages.selectedOptions[0]?.hidden) stage = 'all';
   stages.value = stage;
@@ -1349,7 +1341,7 @@ function selectMode(next) {
   updateSelection(true);
   reportState(false, true);
 }
-switches('modes', item => { selectMode(item.mode); byId('modes').closest('details').open = false; });
+switches('alert-rules', item => { selectMode(item.mode); byId('alert-rules').closest('details').open = false; });
 function chooseShort(tf) {
   if (tf !== timeframe) {
     timeframe = tf;
@@ -1374,17 +1366,9 @@ byId('latest').onclick = () => {
   updateSelection(true);
 };
 byId('refresh').onclick = refresh;
-symbol.onchange = () => {
-  paintQuoteValues();
-  if (quoteCodes().join(',') !== requestedCodes) refreshQuotes();
-  shortSnapshots.clear();
-  shortErrors.clear();
-  changeMarket();
-};
 // Quote polling is independent of current-chart notifications. Every visible tick
 // makes at most one request; a stale batch can never overwrite a newer selection.
 const watchKey = 'swing:watchlist';
-const defaultSymbols = Array.from(symbol.options, option => option.value);
 let watchSymbols;
 try { watchSymbols = savedWatchlist(localStorage.getItem(watchKey), defaultSymbols); }
 catch { watchSymbols = [...defaultSymbols]; }
@@ -1402,15 +1386,19 @@ function updateClock() { setText(byId('clock'), quoteClock.format(Date.now()) + 
 function paintQuoteValues() {
   for (const [code, row] of quoteRows) {
     const item = quotes.get(code);
-    row.dataset.active = String(code === symbol.value);
+    row.dataset.active = String(code === activeSymbol);
     row.querySelector('button').setAttribute('aria-pressed', row.dataset.active);
     setText(row.cells[1], quoteText(item?.last));
     setText(row.cells[2], quoteText(item?.change, { signed: true }));
     setText(row.cells[3], quoteText(item?.change_pct, { signed: true, percent: true }));
     row.dataset.direction = item?.change > 0 ? 'up' : item?.change < 0 ? 'down' : '';
   }
-  const current = quotes.get(symbol.value);
-  setText(byId('summary-symbol'), symbol.value);
+  const current = quotes.get(activeSymbol);
+  setText(byId('symbol-code'), activeSymbol.slice(0, -4));
+  setText(byId('last'), quoteText(current?.last));
+  setText(byId('change'), quoteText(current?.change_pct, { signed: true, percent: true }));
+  byId('change').dataset.direction = current?.change_pct > 0 ? 'up' : current?.change_pct < 0 ? 'down' : '';
+  setText(byId('summary-symbol'), activeSymbol);
   setText(byId('summary-price'), quoteText(current?.last));
   setText(byId('summary-change'), quoteText(current?.change, { signed: true }) + ' (' +
     quoteText(current?.change_pct, { signed: true, percent: true }) + ')');
@@ -1420,10 +1408,13 @@ function paintQuoteValues() {
   byId('summary-volume').title = Number.isFinite(total) ? quoteText(total) + ' USDT' : '24h 成交额不可用';
 }
 function selectSymbol(code) {
-  if (symbol.value === code) return;
-  if (!Array.from(symbol.options).some(o => o.value === code)) symbol.add(new Option(code, code));
-  symbol.value = code;
-  symbol.dispatchEvent(new Event('change'));
+  if (activeSymbol === code) return;
+  activeSymbol = code;
+  paintQuoteValues();
+  if (quoteCodes().join(',') !== requestedCodes) refreshQuotes();
+  shortSnapshots.clear();
+  shortErrors.clear();
+  changeMarket();
 }
 function rebuildWatchRows() {
   quoteRows.clear();
@@ -1455,7 +1446,7 @@ function persistWatchlist() {
   try { localStorage.setItem(watchKey, JSON.stringify(watchSymbols)); }
   catch { /* Browsers without storage still support a session-local list. */ }
 }
-function quoteCodes() { return [...new Set([...watchSymbols, symbol.value])]; }
+function quoteCodes() { return [...new Set([...watchSymbols, activeSymbol])]; }
 let requestedCodes = '';
 async function refreshQuotes() {
   if (!quotesVisible()) return;
@@ -1506,7 +1497,7 @@ byId('watchlist-rows').addEventListener('click', event => {
   persistWatchlist();
   rebuildWatchRows();
   // Removing the last favourite leaves the visible chart intact, not a blank or invalid symbol.
-  if (code === symbol.value && watchSymbols.length) selectSymbol(watchSymbols[index] ?? watchSymbols.at(-1));
+  if (code === activeSymbol && watchSymbols.length) selectSymbol(watchSymbols[index] ?? watchSymbols.at(-1));
   refreshQuotes();
   (quoteRows.get(watchSymbols[index] ?? watchSymbols.at(-1))?.querySelector('button') ?? byId('watchlist-add-btn')).focus();
 });
@@ -1528,14 +1519,12 @@ addForm.onsubmit = event => {
     return;
   }
   watchSymbols.push(code);
-  if (!Array.from(symbol.options).some(o => o.value === code)) symbol.add(new Option(code, code));
   persistWatchlist();
   rebuildWatchRows();
   refreshQuotes();
   addForm.reset(); setAddOpen(false);
 };
-for (const code of watchSymbols) if (!defaultSymbols.includes(code)) symbol.add(new Option(code, code));
-if (watchSymbols.length && !watchSymbols.includes(symbol.value)) symbol.value = watchSymbols[0];
+if (watchSymbols.length && !watchSymbols.includes(activeSymbol)) activeSymbol = watchSymbols[0];
 rebuildWatchRows();
 watchVisibility();
 
@@ -1575,15 +1564,15 @@ function changeMarket(locate = false) {
   candles.setData([]);
   volumes.setData([]);
   byId('toast').querySelector('button').click();
-  for (const id of ['last', 'change', 'closed', 'next', 'readout', 'trade-history', 'follow', 'explanation',
+  for (const id of ['closed', 'next', 'readout', 'trade-history', 'follow', 'explanation',
     'source', 'momentum', 'divergence']) {
     byId(id).replaceChildren();
   }
-  setText(byId('selected'), inChan ? '分型详情' : '预警详情');
+  setText(byId('selected'), '标记详情');
   byId('selected').className = '';
   byId('review').hidden = true;
   byId('stats').hidden = true;
-  connection.textContent = '正在加载 ' + symbol.value + ' · ' + timeframe;
+  connection.textContent = '正在加载 ' + activeSymbol + ' · ' + timeframe;
   connection.dataset.state = '';
   refresh();
 }
@@ -1605,10 +1594,9 @@ chart.subscribeCrosshairMove(({time, point}) => {
 chart.subscribeClick(event => {
   if (reviewing()) {
     const hit = hitAt(event.point);
-    if (hit?.id) { tradeId = hit.id; tradeHistory(); byId('quant-drawer').open = true; }
-    return;
+    if (hit?.id) { tradeId = hit.id; tradeHistory(); byId('quant-drawer').open = true; return; }
   }
-  const matches = markersAt(visibleAlerts(), event.time, inChan && chanLayers.confirm);
+  const matches = markersAt(visibleAlerts().concat(liveIndicatorAlerts()), event.time, !reviewing() && chanLayers.confirm);
   const prior = selectedWarning();
   if (!matches.length && prior && prior.time === event.time) {
     stage = 'risk';

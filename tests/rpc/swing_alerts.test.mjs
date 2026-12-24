@@ -5,10 +5,10 @@ import { runInNewContext } from 'node:vm';
 import {
   chartView, drawQuantOverlay, quantSummary, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
-  divergencePoints, duration, filterSignals, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
+  divergencePoints, duration, filterSignals, indicatorSelection, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, freshCloses, pivotKey, warningOutcome,
-  currentPanel, panelState, panelFromQuery, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
+  panelFromQuery, bollFromQuery, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
 } from '../../freqtrade/rpc/api_server/ui/swing-alerts/signals.js';
 import { localLogin, paperLogin } from '../../freqtrade/rpc/api_server/ui/swing-alerts/session.js';
 
@@ -254,7 +254,7 @@ test('the panel keeps its alert defaults and exposes a separate price-only chart
   assert.doesNotMatch(html, /data-mode="(?:chan|momentum)"|originalLabels|data-stage="watch"/);
   assert.match(html, /data-mode="deep" aria-pressed="false"/);
   assert.match(html, /data-mode="classic" aria-pressed="false"/);
-  assert.match(html, /data-chart="chan" aria-selected="false"/);
+  assert.match(html, /data-strategy="chan" aria-selected="true"/);
   assert.match(html, /data-layer="all" aria-pressed="false"/);
   assert.match(html, /data-layer="strokes" aria-pressed="true"/);
   assert.match(html, /data-layer="zones" aria-pressed="true"/);
@@ -262,30 +262,35 @@ test('the panel keeps its alert defaults and exposes a separate price-only chart
   assert.match(html, /id="chan-confirmation" role="status"/);
 });
 
-test('three panel tabs share one timeframe strip and keep the chan URL contract', () => {
-  const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
-    import.meta.url), 'utf8');
+test('two strategies share the independent overlay, watchlist symbol and period matrix', () => {
+  const html = swingSource('index.html');
   assert.match(html, /id="chart-types"[^>]*role="tablist"/);
-  const tabs = [...html.matchAll(/<button[^>]*role="tab"[^>]*>([^<]+)<\/button>/g)].map(m => m[1]);
-  assert.deepEqual(tabs, ['布林预警', '缠论看盘', '量化复盘']);
-  assert.match(html, /data-view="focus"/);
-  assert.match(html, /data-view="quant"/);
-  assert.equal((html.match(/data-tf="/g) ?? []).length, 5);
-  assert.doesNotMatch(html, /id="intervals"/);
-  const strip = html.match(/<div id="short-grid"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? '';
-  assert.deepEqual([...strip.matchAll(/data-tf="([^"]+)"/g)].map(m => m[1]), ['1d', '4h', '1h', '15m', '5m']);
-  assert.match(html, /id="quant-five"/);
-  for (const panel of ['boll', 'chan', 'quant']) {
-    const state = panelState(panel);
-    assert.equal(currentPanel(state.inChan, state.chanView), panel);
-    assert.equal(panelFromQuery(state.view ? '?view=' + state.view : ''), panel);
+  assert.deepEqual([...html.matchAll(/<button[^>]*role="tab"[^>]*>([^<]+)<\/button>/g)].map(m=>m[1]), ['缠论','量化']);
+  assert.doesNotMatch(html, /<select[^>]*id="symbol"|id="(?:shorts|modes|history|filters)"/);
+  assert.match(html, /id="active-symbol-badge"[^>]*aria-controls="sidebar"/);
+  assert.match(html, /id="indicator-controls"[\s\S]*?id="toggle-boll-alerts"[^>]*aria-pressed="true"[\s\S]*?id="panes"/);
+  assert.deepEqual([...html.matchAll(/data-tf="([^"]+)"/g)].map(m=>m[1]),['1d','4h','1h','15m','5m']);
+  assert.ok(html.indexOf('id="quant-drawer"') > html.indexOf('id="chart-footer"'));
+  assert.equal(panelFromQuery('?view=quant'),'quant');
+  for (const search of ['', '?view=chan','?view=bands','?view=boll','?view=unknown']) assert.equal(panelFromQuery(search),'chan');
+  for (const search of ['', '?view=chan','?view=quant']) {
+    assert.equal(bollFromQuery(search,null),true);
+    assert.equal(bollFromQuery(search,'0'),false);
   }
-  assert.deepEqual(panelState('boll'), { inChan: false, chanView: 'focus', view: '' });
-  assert.deepEqual(panelState('chan'), { inChan: true, chanView: 'focus', view: 'chan' });
-  assert.deepEqual(panelState('quant'), { inChan: true, chanView: 'quant', view: 'quant' });
-  assert.equal(panelFromQuery('?view=chan'), 'chan');
-  assert.equal(panelFromQuery('?view=bands'), 'boll');
-  assert.equal(panelFromQuery(''), 'boll');
+  assert.equal(bollFromQuery('?view=bands','0'),true);
+});
+
+test('the Bollinger overlay never contributes extra records to a comparison rule or selected stage', () => {
+  const turn = { stage:'local', time:10 }, trend = { stage:'trend', time:15 };
+  const top = { stage:'short', time:10, closed_at:20 }, band = { stage:'band', time:20 };
+  const data = { seconds:10, closed_through:40, structure:[turn,trend], top_shorts:[top],
+    alerts:[], boll:{ alerts:[band], warnings:[] } };
+  for (const [rule, records] of [['chan',[turn,trend]], ['short',[top]]]) {
+    assert.deepEqual(indicatorSelection(data,rule,'all',true), {sample:records, markers:[...records,band]});
+    assert.deepEqual(indicatorSelection(data,rule,'all',false), {sample:[], markers:[]});
+  }
+  assert.deepEqual(indicatorSelection(data,'chan','trend',true), {sample:[trend], markers:[trend]});
+  assert.deepEqual(indicatorSelection(data,'boll','band',true), {sample:[band], markers:[band]});
 });
 
 test('review controls stay outside the collapsible sidebar and signal details can fold', () => {
@@ -1055,12 +1060,12 @@ test('mode tabs only expose selected state and timeframe changes invalidate the 
   const source = swingSource('app.js');
   const html = swingSource('index.html');
   const tabs = [...html.matchAll(/<button role="tab"[^>]*>/g)].map(m => m[0]);
-  assert.equal(tabs.length, 3);
+  assert.equal(tabs.length, 2);
   assert.equal(tabs.filter(tab => tab.includes('aria-selected="true"')).length, 1);
   tabs.forEach(tab => assert.doesNotMatch(tab, /aria-pressed/));
   assert.match(swingSource('style.css'), /\.mode-tabs button\[aria-selected="true"\]/);
   const sync = source.slice(source.indexOf('function syncMode()'), source.indexOf('function selectMode('));
-  const tabsSync = sync.slice(sync.indexOf("for (const b of byId('chart-types')"), sync.indexOf('for (const id'));
+  const tabsSync = sync.slice(sync.indexOf("for (const tab of strategyTabs)"), sync.indexOf('for (const id'));
   assert.doesNotMatch(tabsSync, /aria-pressed/);
   const tilesSync = sync.slice(sync.indexOf('for (const [tf, tile]'), sync.indexOf("for (const b of byId('panes')"));
   const tile = pressed => ({sig: 'cached', button: {
@@ -1125,7 +1130,7 @@ test('footer keeps an available duration across timeframe switches, falls back o
     element:(_,label)=>({textContent:label,dataset:{},setAttribute(key,val) { this[key]=val; }}),
   };
   env.range=anchor=>{env.lastAnchor=anchor;};
-  const render = runInNewContext(src.slice(src.indexOf('function renderRanges()'),src.indexOf('function visibleAlerts()'))+
+  const render = runInNewContext(src.slice(src.indexOf('function renderRanges()'),src.indexOf('const currentIndicators ='))+
     ';renderRanges',env);
   render();
   const chosen=()=>group.children.find(b=>b['aria-pressed']==='true');
@@ -1165,7 +1170,7 @@ test('watchlist batches quotes, ignores stale completions, and stops only its ti
   const src=swingSource('app.js');
   const block=src.slice(src.indexOf('function quoteCodes()'),src.indexOf("byId('watchlist-rows').addEventListener"));
   const pending=[], timers=new Map(), status={}, env={
-    watchSymbols:['ETHUSDT','BTCUSDT'],symbol:{value:'ETHUSDT'},visible:true,clockCount:0,
+    watchSymbols:['ETHUSDT','BTCUSDT'],activeSymbol:'ETHUSDT',visible:true,clockCount:0,
     quotes:new Map(),quoteClock:{format:()=> '12:00:00'},access:undefined,
     quoteRequest:null,quoteTimer:undefined,clockTimer:undefined,
     AbortController,URLSearchParams,quotesVisible:()=> env.visible,syncLogin(){},
@@ -1178,7 +1183,7 @@ test('watchlist batches quotes, ignores stale completions, and stops only its ti
   const done=(req,code,price)=>req.resolve({ok:true,json:async()=>({updated_at:100,items:[{symbol:code,last:price}]})});
   const a=refresh(); await refresh(); assert.equal(pending.length,1);
   assert.equal(new URL(pending[0].url,'https://example.test').searchParams.get('symbols'),'ETHUSDT,BTCUSDT');
-  env.watchSymbols=['DOGEUSDT'];env.symbol.value='DOGEUSDT';const b=refresh();
+  env.watchSymbols=['DOGEUSDT'];env.activeSymbol='DOGEUSDT';const b=refresh();
   assert.equal(pending[0].options.signal.aborted,true);
   done(pending[1],'DOGEUSDT',0.1);await b;done(pending[0],'BTCUSDT',99);await a;
   assert.deepEqual([...env.quotes.keys()],['DOGEUSDT']);assert.equal(env.quotes.get('DOGEUSDT').last,0.1);
@@ -1194,4 +1199,25 @@ test('watchlist batches quotes, ignores stale completions, and stops only its ti
 test('selected watchlist instrument retains readable ink on its highlighted row', () => {
   const css = swingSource('style.css');
   assert.match(css, /\.watch-table th button\s*\{[^}]*color:var\(--ink\)/);
+});
+
+test('turning the overlay off removes only indicator markers, including live risk, in both strategies', () => {
+  const src=swingSource('app.js'), part=src.slice(src.indexOf('const currentIndicators ='), src.indexOf('function selectedWarning()'));
+  const fractal={stage:'fractal',time:1}, band={stage:'band',time:2}, risk={stage:'risk',time:3};
+  const env={quant:false,showBoll:true,live:true,mode:'important',stage:'all',
+    data:{boll:{alerts:[band],live:[risk]}},chanLayers:{all:false,points:true},
+    currentView:()=>({}),chanMarkers:()=>[fractal],indicatorSelection,
+    signalMode:()=>'boll',pendingAlert:()=>null};
+  env.reviewing=()=>env.quant;env.watching=()=>env.showBoll;
+  const ops=runInNewContext(part+';({visibleAlerts,liveIndicatorAlerts})',env);
+  for(const quant of [false,true]){
+    env.quant=quant;
+    for(const on of [true,false]){
+      env.showBoll=on;
+      assert.deepEqual(Array.from(ops.visibleAlerts()),[...(!quant?[fractal]:[]),...(on?[band]:[])]);
+      assert.deepEqual(Array.from(ops.liveIndicatorAlerts()),on?[risk]:[]);
+    }
+  }
+  env.showBoll=true;env.live=false;
+  assert.deepEqual(Array.from(ops.liveIndicatorAlerts()),[]);
 });

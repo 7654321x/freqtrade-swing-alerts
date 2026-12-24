@@ -374,6 +374,14 @@ export function filterSignals(data, mode, stage, side) {
   });
 }
 
+// An enabled band overlay can share a chart with a comparison rule, but never its statistics.
+export function indicatorSelection(data, rule, stage, enabled) {
+  if (!enabled || !data) return { sample: [], markers: [] };
+  const sample = filterSignals(data, rule, stage, 'all');
+  const markers = rule !== 'boll' && stage === 'all' ? sample.concat(data.boll.alerts) : sample;
+  return { sample, markers };
+}
+
 // Extra reference labels belong to the chart only. Do not expand delivery or the statistics.
 export function chartSignals(data, mode, stage, side, overlay) {
   if (mode !== 'momentum' || !overlay || !data) return filterSignals(data, mode, stage, side);
@@ -441,14 +449,14 @@ export function visibleWindow(bars, span, anchor) {
   return { from: to - span, to };
 }
 
-// Three primary panels share one layout; the URL keeps the existing ?view=chan contract.
-export const panelState = panel => panel === 'chan' ? { inChan: true, chanView: 'focus', view: 'chan' } :
-  panel === 'quant' ? { inChan: true, chanView: 'quant', view: 'quant' } :
-  { inChan: false, chanView: 'focus', view: '' };
-export const currentPanel = (inChan, chanView) => !inChan ? 'boll' : chanView === 'quant' ? 'quant' : 'chan';
+// Legacy alert-only links now open the default strategy; an explicit Bollinger link
+// turns the overlay on for that visit without erasing the saved preference.
 export function panelFromQuery(search) {
+  return new URLSearchParams(search).get('view') === 'quant' ? 'quant' : 'chan';
+}
+export function bollFromQuery(search, stored) {
   const view = new URLSearchParams(search).get('view');
-  return view === 'chan' ? 'chan' : view === 'quant' ? 'quant' : 'boll';
+  return ['boll', 'bands', 'alerts'].includes(view) || stored !== '0';
 }
 export const sidebarCollapsed = value => value === '1';
 
