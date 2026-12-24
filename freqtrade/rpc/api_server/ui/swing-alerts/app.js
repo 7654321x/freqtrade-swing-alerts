@@ -8,7 +8,7 @@ import {
   shortSummary, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, pivotKey, warningOutcome,
   indicatorPreferences, indicatorKeys, studyKeys, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
-} from './signals.js?v=quant-markers-125';
+} from './signals.js?v=archive-126';
 import { computeIndicator, publishedIndicator } from './indicators.js?v=indicators-120';
 import { localLogin } from './session.js';
 
@@ -16,6 +16,10 @@ const byId = id => document.getElementById(id);
 const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 const defaultSymbols = ['ETHUSDT', 'BTCUSDT', 'SOLUSDT', 'BNBUSDT', 'SKHYNIXUSDT', 'MUUSDT', 'SNDKUSDT', 'NVDAUSDT', 'ANTUSDT'];
 let activeSymbol = defaultSymbols[0];
+byId('history-open').onclick=()=>{
+  const query=new URLSearchParams({symbol:activeSymbol});
+  window.open('/swing-alerts/history?'+query,'_blank','noopener');
+};
 const symbolBadge = byId('active-symbol-badge');
 const login = byId('login');
 const connection = byId('connection');

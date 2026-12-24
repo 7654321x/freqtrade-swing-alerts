@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import {
-  chartView, drawRegistryOverlay, weeklyScaleRange, strategySummary, candlePriceDigits, orderPrice,
+  chartView, drawRegistryOverlay, weeklyScaleRange, selectedTradeScaleRange, historyPageStart, strategySummary, candlePriceDigits, orderPrice,
   indexQuantMarkers, quantMarkerStyle, quantMarkerDetail, markerHitChoice, markerCycleMembers, hitRegistryAt, chooseStrategy, strategyTimeframe, layerVisible, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, indicatorSelection, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
@@ -1272,7 +1272,7 @@ test('footer keeps an available duration across timeframe switches, falls back o
   env.timeframe='5m';render();
   assert.equal(chosen().textContent,'12小时');
   group.children.at(-1).onclick();env.timeframe='1d';render();
-  assert.equal(chosen().textContent,'全部');
+  assert.equal(chosen().textContent,'已加载全部');
 });
 
 test('watchlist persists actual membership including empty, normalizes contracts and rejects unsafe input', () => {
@@ -1460,4 +1460,31 @@ test('dense cluster clicking keeps prior member sequence after layout separates 
   assert.equal(markerHitChoice(markerCycleMembers([a],cycle,'b',byId,()=>true),'b'),c);
   assert.deepEqual(markerCycleMembers([a],cycle,'b',byId,m=>m.id!=='b'),[a,c]);
   assert.deepEqual(markerCycleMembers([other],cycle,'b',byId,()=>true),[other]);
+});
+
+test('archived history uses bounded non-overlapping pages and never expands live All',()=>{
+  const archive={start:0,end:1200},window={window_start:300,window_end:900};
+  assert.equal(historyPageStart(-1,window,archive,2,300),0);
+  assert.equal(historyPageStart(1,window,archive,2,300),900);
+  assert.equal(historyPageStart(-1,{window_start:0,window_end:600},archive,2,300),null);
+  assert.equal(historyPageStart(1,{window_start:600,window_end:1200},archive,2,300),null);
+  assert.equal(historyPageStart(1,{window_start:600,window_end:1500},archive,2,300),null);
+  assert.equal(historyPageStart(1,window,archive,-1,300),null);
+  const main=swingSource('app.js');
+  assert.match(main,/history\?'\+query/);
+  assert.match(main,/span = duration; renderRanges\(\); range\(rangeAnchor\)/);
+  const h=swingSource('history.js');
+  assert.match(h,/API='\/api\/v1\/swing-alerts\/history'/);
+  assert.match(h,/query.trade_id=trade.id/);
+  assert.match(h,/portfolioMetrics\(payload.portfolio\);contributionMetrics\(payload.contribution,payload.symbol\)/);
+  assert.doesNotMatch(h,/\/api\/v1\/swing-alerts\?[^']+/);
+});
+
+test('archive selected guard levels use the same actual prices without changing live weekly policy',()=>{
+  const a={id:'swing_5m',lines:[
+    {control:'tradeLevels',trade_id:'a',start_time:20,end_time:40,start_price:90,end_price:110},
+    {control:'tradeLevels',trade_id:'b',start_time:20,end_time:40,start_price:1,end_price:999}]};
+  assert.deepEqual(selectedTradeScaleRange(a,{tradeLevels:true},'a',25,35),{priceRange:{minValue:90,maxValue:110}});
+  assert.equal(selectedTradeScaleRange(a,{},'a',25,35),null);
+  assert.equal(weeklyScaleRange(a,{tradeLevels:true},'a',25,35),null);
 });

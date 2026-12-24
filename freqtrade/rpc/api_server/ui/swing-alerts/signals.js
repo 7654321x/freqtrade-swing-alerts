@@ -421,7 +421,7 @@ export const duration = seconds => seconds % 3600 ? seconds / 60 + ' 分钟' : s
 // Stable durations in seconds; null is all *loaded* candles, not guessed history.
 const hours = h => [h * 3600, h + '小时'];
 const days = d => [d * 86400, d + '天'];
-const allBars = [null, '全部'];
+const allBars = [null, '已加载全部'];
 export const views = {
   '5m': [hours(4), hours(12), days(1), days(3), allBars],
   '15m': [hours(12), days(1), days(3), days(7), allBars],
@@ -435,6 +435,18 @@ export function visibleWindow(bars, span, anchor) {
   if (span == null || span >= last - first) return { from: first, to: last };
   const to = anchor == null ? last : Math.min(last, Math.max(first + span, anchor + span / 2));
   return { from: to - span, to };
+}
+// Archive paging moves bounded contiguous candle windows, never the account
+// performance interval or a fictitious full-history viewport.
+export function historyPageStart(direction, window, archive, limit, step) {
+  if (!window||!archive||!Number.isInteger(limit)||limit<1||
+      !Number.isInteger(step)||step<1)return null;
+  const left=window.window_start,right=window.window_end;
+  if (![left,right,archive.start,archive.end].every(Number.isSafeInteger)||
+      left<archive.start||right>archive.end||left>=right)return null;
+  if(direction===-1&&left>archive.start)return Math.max(archive.start,left-limit*step);
+  if(direction===1&&right<archive.end)return right;
+  return null;
 }
 
 // Legacy alert-only links now open the default strategy; an explicit Bollinger link
@@ -485,7 +497,10 @@ export function strategySummary(drawer) {
 // levels extend the price axis. Panning away or hiding its levels restores
 // candle autoscaling; archived studies do not alter their existing behavior.
 export function weeklyScaleRange(overlay, layers, selectedId, first, last) {
-  if (overlay?.id !== 'cs_regime_weekly' || !layers.tradeLevels || !selectedId ||
+  return overlay?.id==='cs_regime_weekly'?selectedTradeScaleRange(overlay,layers,selectedId,first,last):null;
+}
+export function selectedTradeScaleRange(overlay,layers,selectedId,first,last) {
+  if (!overlay || !layers.tradeLevels || !selectedId ||
       !Number.isFinite(first) || !Number.isFinite(last) || first > last) return null;
   let minValue = Infinity, maxValue = -Infinity;
   for (const line of overlay.lines) {

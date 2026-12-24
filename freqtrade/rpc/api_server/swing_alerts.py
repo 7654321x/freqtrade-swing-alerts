@@ -4,16 +4,18 @@ import logging
 import re
 from copy import deepcopy
 from functools import lru_cache
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated, Literal
 
 import ccxt
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from starlette.responses import FileResponse
 
 from freqtrade.data.converter import ohlcv_to_dataframe
 from freqtrade.enums import CandleType, RunMode
+from freqtrade.rpc import swing_history
 from freqtrade.rpc.api_server.deps import get_config, get_rpc_optional
 from freqtrade.rpc.chan_market import chan_snapshot, structure_snapshot
 from freqtrade.rpc.rpc import RPC
@@ -46,6 +48,11 @@ def viewer():
     return FileResponse(DIRECTORY / "index.html")
 
 
+@ui.get("/swing-alerts/history")
+def history_viewer():
+    return FileResponse(DIRECTORY / "history.html")
+
+
 @ui.get("/swing-alerts/{asset}")
 def viewer_asset(asset: str):
     if asset == "chart.mjs":
@@ -58,6 +65,8 @@ def viewer_asset(asset: str):
         "frequi.js": "text/javascript",
         "frequi.css": "text/css",
         "session.js": "text/javascript",
+        "history.js": "text/javascript",
+        "history.css": "text/css",
     }
     if asset not in files:
         raise HTTPException(404, "Not Found")
@@ -381,3 +390,61 @@ def swing_watchlist(response: Response, symbols: Annotated[str, Query(max_length
             for symbol in requested
         ],
     }
+
+
+def _local_history(request: Request, response: Response):
+    # The standalone viewer can be configured with external hosts. Its private
+    # research archive is intentionally not exposed there; check peer, not Host.
+    try:
+        local = request.client is not None and ip_address(request.client.host).is_loopback
+    except ValueError:
+        local = False
+    if not local:
+        raise HTTPException(403, "历史研究归档仅允许本机访问。")
+    response.headers["Cache-Control"] = "no-store"
+
+
+def _history_read(fn, *args):
+    try:
+        return fn(*args)
+    except swing_history.HistoryRequestError as error:
+        raise HTTPException(404, "不支持该历史归档查询或交易。") from error
+    except (OSError, KeyError, ValueError, TypeError, IndexError, OverflowError) as error:
+        # Never expose a local path, artifact digest or private raw ledger.
+        logger.warning("Local history archive unavailable: %s", type(error).__name__)
+        raise HTTPException(503, "历史研究归档缺失或无法完整验证。不显示未验证结果。") from error
+
+
+@router.get("/swing-alerts/history/catalog")
+def history_catalog(request: Request, response: Response):
+    _local_history(request, response)
+    return _history_read(swing_history.catalog)
+
+
+@router.get("/swing-alerts/history")
+def history_page(
+    request: Request,
+    response: Response,
+    symbol: Annotated[str, Query(pattern=r"^(ALL|[A-Z0-9]{1,20}USDT)$")] = "ETHUSDT",
+    sizing: Literal["fixed", "fractional"] = "fixed",
+    cost_tier: CostTier = "mixed",
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 50,
+):
+    _local_history(request, response)
+    return _history_read(swing_history.history, symbol, sizing, cost_tier, page, page_size)
+
+
+@router.get("/swing-alerts/history/candles")
+def history_candles(
+    request: Request,
+    response: Response,
+    symbol: Annotated[str, Query(pattern=r"^[A-Z0-9]{1,20}USDT$")] = "ETHUSDT",
+    sizing: Literal["fixed", "fractional"] = "fixed",
+    cost_tier: CostTier = "mixed",
+    start: int | None = None,
+    limit: Annotated[int, Query(ge=96, le=1000)] = 512,
+    trade_id: Annotated[str | None, Query(max_length=80)] = None,
+):
+    _local_history(request, response)
+    return _history_read(swing_history.candles, symbol, sizing, cost_tier, start, limit, trade_id)

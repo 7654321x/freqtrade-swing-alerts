@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>多周期顶底预警 · Freqtrade</title>
   <link rel="stylesheet" href="/swing-alerts/style.css?v=indicators-120">
-  <script type="module" src="/swing-alerts/app.js?v=quant-markers-125"></script>
+  <script type="module" src="/swing-alerts/app.js?v=archive-126"></script>
 </head>
 <body>
   <header class="topbar">
@@ -21,6 +21,7 @@
     </label>
     <div class="actions">
       <span id="connection" role="status">正在连接币安</span>
+      <button id="history-open" title="打开5m完整历史归档（不重跑）">历史全量回测</button>
       <button id="refresh" title="刷新行情">刷新</button>
       <button id="sound" title="声音提醒" aria-pressed="false">提示音关</button>
       <button id="desktop" title="桌面提醒" aria-pressed="false" hidden>桌面提醒关</button>

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>历史全量回测 · Freqtrade</title>
+  <link rel="stylesheet" href="/swing-alerts/history.css?v=archive-126">
+  <script type="module" src="/swing-alerts/history.js?v=archive-126"></script>
+</head>
+<body>
+<header class="top">
+  <a class="back" href="/swing-alerts">‹ 实时看盘</a>
+  <div><h1>历史全量回测</h1><p>5m 原策略 · 已完成归档 · 只读</p></div>
+  <span class="tag">非实时信号 · 不重新回测</span>
+</header>
+<main>
+  <section class="card scope">
+    <div class="heading"><div><h2>十币共享模拟账户</h2><p id="archive-range">正在核验归档起止日期…</p></div><span id="archive-source" class="muted"></span></div>
+    <p class="note">初始资金共享、连续权益及真实历史资金费。按币种筛选仅查看其在该组合中的成交，不是单合约独立账户。图表只加载定位窗口，上方指标不随图表缩放变化。</p>
+    <div class="filters">
+      <label>仓位方式 <select id="history-sizing" disabled></select></label>
+      <label>成本档 <select id="history-cost" disabled></select></label>
+      <label>成交筛选 <select id="history-symbol" disabled></select></label>
+      <span id="report-status" role="status">加载中</span>
+    </div>
+    <p id="symbol-notice" class="notice" hidden></p>
+    <p id="report-error" class="error" role="alert" hidden></p>
+    <div class="metrics" id="portfolio-metrics" aria-label="全组合历史指标"></div>
+    <div class="subheading"><strong>全组合账户权益（USDT）</strong><span class="muted">按UTC每日边界及端点展示；回撤指标使用原始 5 分钟完整权益。</span></div>
+    <div id="equity-chart" aria-label="完整历史账户权益曲线"></div>
+  </section>
+  <section class="card chart-card">
+    <div class="heading">
+      <div><h2>归档 K 线定位 · <span id="chart-symbol">—</span></h2><p id="chart-window">等待归档行情</p></div>
+      <span class="muted">5m · 真实历史行情 · 非实时</span>
+    </div>
+    <div class="chart-tools">
+      <button id="chart-prev" disabled>‹ 前一页K线</button>
+      <button id="chart-next" disabled>后一页K线 ›</button>
+      <label>定位UTC日期 <input id="chart-date" type="date" disabled></label>
+      <button id="chart-jump" disabled>定位</button>
+      <label class="toggle"><input type="checkbox" id="chart-levels" checked> 选中止损止盈线</label>
+      <span id="chart-status" role="status"></span>
+    </div>
+    <p id="chart-error" class="error" role="alert" hidden></p>
+    <div class="chart-shell"><div id="history-chart" aria-label="归档5分钟K线图"></div><div id="history-tip" hidden></div></div>
+    <div id="selected-trade" class="selected" aria-live="polite">点击下方任意历史成交，在真实 K 线中定位该笔开平仓。</div>
+  </section>
+  <section class="card trades">
+    <div class="heading"><div><h2 id="contribution-title">币种成交与净贡献</h2><p>净贡献是共享账户已实现损益（USDT），不可当作该币种独立复利净值。</p></div><span class="muted">完整归档区间</span></div>
+    <div class="metrics contribution" id="contribution-metrics"></div>
+    <div class="pager"><button id="trade-prev" disabled>‹ 上一页</button><span id="trade-page" role="status">—</span><label>页码 <input type="number" id="page-number" min="1" value="1" disabled></label><button id="page-jump" disabled>跳转</button><button id="trade-next" disabled>下一页 ›</button></div>
+    <div class="table-scroll">
+      <table aria-label="历史成交列表">
+        <thead><tr><th>定位</th><th>币种</th><th>方向 / 入场</th><th>开仓时间</th><th>平仓价 / 原因</th><th>平仓时间</th><th>净损益 U</th><th>交易收益 %</th><th>资金费 U</th><th>手续费 / 滑点 U</th></tr></thead>
+        <tbody id="trade-rows"></tbody>
+      </table>
+    </div>
+    <p id="trade-empty" class="muted" hidden>该筛选范围没有已平仓交易。</p>
+    <p class="note">成交时间以北京时间显示（悬浮显示 UTC）。限价仅按冻结成交模型可证值展示，未知不补造；旧归档无逐笔否决事件。研究结果不是实盘收益。</p>
+  </section>
+</main>
+</body>
+</html>
