@@ -9,7 +9,7 @@ import {
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, pivotKey, warningOutcome,
   indicatorPreferences, indicatorKeys, studyKeys, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
 } from './signals.js?v=archive-126';
-import { computeIndicator, publishedIndicator } from './indicators.js?v=indicators-120';
+import { computeIndicator, publishedIndicator } from './indicators.js?v=macd-preview-127';
 import { localLogin } from './session.js';
 
 const byId = id => document.getElementById(id);
@@ -522,17 +522,19 @@ function readout() {
   let labels=[],note='';
   if (study) {
     const published=publishedStudies.has(activePane);
-    const time=published?Math.min(bar.time,data.closed_through-data.seconds):bar.time;
+    const macdPreview=activePane==='macd'&&open;
+    const time=published&&activePane!=='macd'?Math.min(bar.time,data.closed_through-data.seconds):bar.time;
     const values=indicatorCache.get(activePane)?.get(time);
     const format=v=>activePane==='macd'?v.toFixed(4):
       ['kdj','rsi'].includes(activePane)?v.toFixed(1):chartValue(v);
     labels=layouts[activePane].series.filter(([key])=>Number.isFinite(values?.[key])).map(([key,label,color])=>({
       text:label+' '+format(values[key]),color:color??macdColor(values[key]),
     }));
-    if (!labels.length) note='连续数据不足 · '+activePane.toUpperCase();
+    if (!labels.length) note=macdPreview?'MACD 当前K线预览不可用 · 未收盘':'连续数据不足 · '+activePane.toUpperCase();
     else {
       if (activePane==='macd') labels.unshift({text:'12 / 26 / 9',color:null});
-      labels.push({text:published?stamp(time+data.seconds)+' 收盘':
+      labels.push({text:macdPreview?seenFormatter.format(data.as_of*1000)+' · 未收盘 · 实时预览':
+        published?stamp(time+data.seconds)+' 收盘':
         stamp(time)+(open?' 未收盘 · 实时':' 开盘'),color:null});
     }
   }

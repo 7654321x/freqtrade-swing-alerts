@@ -156,8 +156,8 @@ export function computeIndicator(type, bars, seconds) {
 
 // The server's existing closed-bar momentum uses the 16 hidden pre-roll candles.
 // Re-seeding these recursive indicators with only displayed candles would disagree with
-// confirmed Chan evidence. Adapt the authoritative values already in the response,
-// without extra network requests or redundant indicator arithmetic.
+// confirmed Chan evidence. Adapt the authoritative values already in the response.
+// The optional live MACD point is display-only and never enters result.macd.
 export function publishedIndicator(type, result) {
   let source, keys, offset = 1;
   switch (type) {
@@ -174,6 +174,15 @@ export function publishedIndicator(type, result) {
       if (Number.isFinite(value)) row[keys[i]] = value;
     }
     if (Object.keys(row).length) readings.set(values[0], row);
+  }
+  if (type === 'macd') {
+    const point = result.macd_preview;
+    // Reject stale/invalid previews; never overwrite a confirmed point or reuse a prior bar.
+    if (Array.isArray(point) && point.length === 4 && point.every(Number.isFinite) &&
+        point[0] === result.closed_through && point[0] === result.candles?.at(-1)?.[0] &&
+        !readings.has(point[0])) {
+      readings.set(point[0], { dif: point[1], dea: point[2], hist: point[3] });
+    }
   }
   return readings;
 }

@@ -17,7 +17,7 @@ from freqtrade.data.converter import ohlcv_to_dataframe
 from freqtrade.enums import CandleType, RunMode
 from freqtrade.rpc import swing_history
 from freqtrade.rpc.api_server.deps import get_config, get_rpc_optional
-from freqtrade.rpc.chan_market import chan_snapshot, structure_snapshot
+from freqtrade.rpc.chan_market import chan_snapshot, live_macd_preview, structure_snapshot
 from freqtrade.rpc.rpc import RPC
 from freqtrade.rpc.strategy_registry import REGISTRY, OverlayContext
 from freqtrade.rpc.swing_annotations import is_swing_market
@@ -197,6 +197,7 @@ def snapshot(
         **base,
         "research": research_snapshot(symbol, timeframe, bars, shorts, base["as_of"]),
         "preview": preview,
+        "macd_preview": live_macd_preview(bars, timeframe, now),
         "candles": chart_candles(bars),
         "alerts": [
             {

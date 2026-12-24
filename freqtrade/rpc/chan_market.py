@@ -9,6 +9,7 @@ import pandas as pd
 
 from freqtrade.rpc.swing_market_data import public_page
 from freqtrade.strategy.chan_focus import select_focus_signals
+from freqtrade.strategy.chan_momentum import MACD_SIGNAL, MACD_SLOW, macd_lines
 from freqtrade.strategy.chan_nesting import nested_early_signals, parent_timeline
 from freqtrade.strategy.chan_price import detect_early_warning
 from freqtrade.strategy.chan_signals import chan_analysis
@@ -71,6 +72,38 @@ def _aligned_means(bars: pd.DataFrame, timeframe: str, lower: dict) -> dict:
         if prices == (b.open, b.high, b.low, b.close):
             result[ts] = sum(q[3] for q in group) / len(group)
     return result
+
+
+def live_macd_preview(bars, timeframe, now):
+    """The one provisional MACD point, from the same verified price snapshot.
+
+    Match the confirmed chart's last 500 closed candles and first-close EMA seed.
+    Include the current close proxy only in this isolated preview. Missing or
+    empty-volume candles restart the EMA run just as in the confirmed chart.
+    """
+    interval = pd.Timedelta(seconds=SECONDS[timeframe])
+    current = now.floor(interval)
+    if bars.empty or bars.date.iloc[-1] != current:
+        return None
+    # 500 *closed* candles, plus the still-open candle; a 500-total slice would
+    # drop the first candle of the confirmed MACD's seed window.
+    source = bars.tail(501)
+    source = source.loc[source.volume.gt(0) & source.volume.map(isfinite)]
+    if source.empty or source.date.iloc[-1] != current:
+        return None
+    groups = source.date.diff().ne(interval).cumsum()
+    run = source.loc[groups == groups.iat[-1]]
+    if (
+        len(run) < MACD_SLOW + MACD_SIGNAL - 1
+        or not run.close.gt(0).all()
+        or not run.close.map(isfinite).all()
+    ):
+        return None
+    lines = macd_lines(run.close)
+    values = [round(float(line.iat[-1]), 8) for line in lines]
+    if not all(map(isfinite, values)):
+        return None
+    return [int(current.timestamp()), *values]
 
 
 def chan_snapshot(bars, timeframe, now, *, chart=None, lower=None, summary_only=False):

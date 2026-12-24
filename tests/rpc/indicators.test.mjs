@@ -239,3 +239,26 @@ test('indicator linear pre-calculation and Map hover independent of bar-window l
     assert.ok(one > 0 && two < one * 2.5, type + ': ' + one + ' -> ' + two);
   }
 });
+
+test('MACD preview is a single ephemeral current-candle point with immutable confirmed values', () => {
+  const closed = [[1798117200,1.20913419,.16056358,1.04857061],[1798117500,1.20025814,.36850249,.83175565]];
+  const current=1798117800;
+  const data={macd:closed,closed_through:current,seconds:300,candles:[[current,1567.72,1570,1566,1567.82,10]],
+    macd_preview:[current,1.18760301,.53232259,.65528042],oscillators:[[1798117500,1,2,3,4]]};
+  const base=JSON.stringify(data.macd);
+  assert.deepEqual(publishedIndicator('macd',data).get(current),{dif:1.18760301,dea:.53232259,hist:.65528042});
+  assert.deepEqual(publishedIndicator('macd',data).get(current-300),{dif:1.20025814,dea:.36850249,hist:.83175565});
+  assert.equal(publishedIndicator('kdj',data).has(current),false);
+  assert.equal(publishedIndicator('rsi',data).has(current),false);
+  const updated={...data,macd_preview:[current,1.24503891,.54380977,.70122914]};
+  assert.deepEqual(publishedIndicator('macd',updated).get(current),{dif:1.24503891,dea:.54380977,hist:.70122914});
+  assert.equal(JSON.stringify(data.macd),base);
+  for (const bad of [null,undefined,[current-300,1,2,3],[current+300,1,2,3],[current,1,null,3],[current,1,2,Infinity]]) {
+    assert.equal(publishedIndicator('macd',{...data,macd_preview:bad}).has(current),false);
+  }
+  assert.equal(publishedIndicator('macd',{...data,candles:[[current-300]]}).has(current),false);
+  const next={...data,closed_through:current+300,candles:[[current+300]],
+    macd:[...closed,[current,1.2,.54,.66]],macd_preview:[current+300,1.3,.7,.6]};
+  assert.deepEqual(publishedIndicator('macd',next).get(current),{dif:1.2,dea:.54,hist:.66});
+  assert.deepEqual(publishedIndicator('macd',next).get(current+300),{dif:1.3,dea:.7,hist:.6});
+});

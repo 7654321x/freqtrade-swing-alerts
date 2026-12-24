@@ -2,14 +2,21 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import ccxt
+import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
 
 from freqtrade.enums import CandleType
 from freqtrade.rpc.api_server.swing_alerts import snapshot
-from freqtrade.rpc.chan_market import _aligned_means, _lower_bars, structure_snapshot
+from freqtrade.rpc.chan_market import (
+    _aligned_means,
+    _lower_bars,
+    live_macd_preview,
+    structure_snapshot,
+)
 from freqtrade.rpc.swing_annotations import swing_annotations
-from freqtrade.strategy.chan_structure import LOWER, SECONDS
+from freqtrade.rpc.swing_market_data import PublicWindow
+from freqtrade.strategy.chan_structure import LOWER, SECONDS, chan_macd
 from freqtrade.strategy.price_action import WARMUP
 from swing_viewer import app
 from tests.strategy.test_chan_signals import sample
@@ -25,6 +32,138 @@ def microbars(bars, tf):
             c = b.close if offset + step == SECONDS[tf] else b.open
             data[t + offset] = (b.open, b.high, b.low, c)
     return data
+
+
+def market_frame(tf, count=80):
+    # Deterministic nonconstant closes reveal incorrect seeding as well as stale previews.
+    step = pd.Timedelta(seconds=SECONDS[tf])
+    close = 1560 + 0.11 * np.arange(count) + 5 * np.sin(np.arange(count) / 5)
+    return pd.DataFrame(
+        dict(
+            date=pd.date_range("2026-12-01", periods=count, freq=step, tz="UTC"),
+            open=close.copy(),
+            high=close + 2,
+            low=close - 2,
+            close=close,
+            volume=1.0,
+        )
+    )
+
+
+def api_rows(frame):
+    return [
+        [int(b.date.timestamp()) * 1000, b.open, b.high, b.low, b.close, b.volume]
+        for b in frame.itertuples(index=False)
+    ]
+
+
+def independent_macd(close):
+    # Direct scalar EWM recurrence rather than importing the implementation under test.
+    fast = slow = float(close.iloc[0])
+    dea = 0.0
+    for c in close:
+        fast += (c - fast) * 2 / 13
+        slow += (c - slow) * 2 / 27
+        dif = fast - slow
+        dea += (dif - dea) * 2 / 10
+    return [round(v, 8) for v in (dif, dea, dif - dea)]
+
+
+class LiveMacdTests(TestCase):
+    def test_all_timeframes_preview_uses_same_ema_seed_and_current_timestamp(self):
+        for tf in LOWER:
+            for n in (34, 80, 506):
+                with self.subTest(tf=tf, bars=n):
+                    frame = market_frame(tf, n)
+                    current = frame.date.iat[-1]
+                    now = current + pd.Timedelta(seconds=SECONDS[tf] - 1)
+                    got = live_macd_preview(frame, tf, now)
+                    self.assertEqual(
+                        got,
+                        [int(current.timestamp()), *independent_macd(frame.close.tail(501))],
+                    )
+                    # Confirmed values remain strictly previous-bar data, not the preview.
+                    closed = frame.iloc[:-1].tail(500)
+                    confirmed = chan_macd(closed, tf, now)
+                    self.assertTrue(all(p[0] < got[0] for p in confirmed))
+
+    def test_preview_resets_at_gap_or_empty_candle_and_requires_34_valid(self):
+        frame = market_frame("5m", 80)
+        now = frame.date.iat[-1]
+        self.assertIsNone(live_macd_preview(frame.tail(33), "5m", now))
+        self.assertIsNone(live_macd_preview(frame.iloc[:-1], "5m", now))
+        self.assertIsNone(live_macd_preview(frame, "5m", now - pd.Timedelta(seconds=1)))
+        self.assertIsNone(live_macd_preview(frame, "5m", now + pd.Timedelta(minutes=5)))
+        for broken in (
+            frame.drop(index=46),  # only 33 closes after the break
+            frame.assign(volume=frame.volume.mask(frame.index == 46, 0)),
+            frame.assign(volume=frame.volume.mask(frame.index == 79, 0)),
+            frame.assign(close=frame.close.mask(frame.index == 79, np.nan)),
+        ):
+            self.assertIsNone(live_macd_preview(broken, "5m", now))
+        for with_gap in (
+            frame.drop(index=45),  # exactly 34 valid closes including the preview
+            frame.assign(volume=frame.volume.mask(frame.index == 45, 0)),
+        ):
+            self.assertEqual(
+                live_macd_preview(with_gap, "5m", now),
+                [int(now.timestamp()), *independent_macd(frame.close.tail(34))],
+            )
+
+    def test_new_live_price_never_modifies_confirmed_history_and_promotes_only_next_open(self):
+        frame = market_frame("5m", 82)
+        now = frame.date.iat[-2] + pd.Timedelta(seconds=123)
+        old = frame.iloc[:-1].copy()
+        with patch("freqtrade.rpc.chan_market._lower_bars", return_value={}):
+            a = snapshot("ETHUSDT", api_rows(old), now, "5m", True)
+            old.loc[old.index[-1], ["close", "high"]] = [1600, 1601]
+            b = snapshot("ETHUSDT", api_rows(old), now, "5m", True)
+            self.assertEqual(a["macd_preview"][0], a["closed_through"])
+            self.assertEqual(a["macd_preview"][0], b["macd_preview"][0])
+            self.assertNotEqual(a["macd_preview"][1:], b["macd_preview"][1:])
+            for k in ("macd", "oscillators", "structure", "chan_signals", "chan_price"):
+                self.assertEqual(a[k], b[k], k)
+            self.assertEqual(b["macd_preview"][1:], independent_macd(old.close))
+            actual = pd.concat([old, frame.iloc[-1:]], ignore_index=True)
+            c = snapshot("ETHUSDT", api_rows(actual), frame.date.iat[-1], "5m", True)
+            self.assertEqual(c["macd"][:-1], b["macd"])
+            self.assertEqual(c["macd"][-1], b["macd_preview"])
+            self.assertEqual(c["macd_preview"][0], c["closed_through"])
+
+    def test_public_window_observed_time_and_invalid_source_fail_closed(self):
+        frame = market_frame("5m")
+        current = frame.date.iat[-1]
+        observed = int(current.timestamp()) + 2
+        scope = "freqtrade.rpc.api_server.swing_alerts"
+        with (
+            TestClient(app, base_url="http://localhost") as client,
+            patch(
+                f"{scope}.public_klines", return_value=PublicWindow(api_rows(frame), observed)
+            ) as read,
+            patch(f"{scope}.dt_now", return_value=current + pd.Timedelta(seconds=42)),
+            patch("freqtrade.rpc.chan_market._lower_bars", return_value={}),
+        ):
+            query = dict(timeframe="5m", strategy="chan")
+            response = client.get("/api/v1/swing-alerts", params=query)
+            self.assertEqual(response.status_code, 200)
+            data = response.json()
+            self.assertEqual(data["as_of"], observed)
+            self.assertEqual(data["macd_preview"][0], data["closed_through"])
+            read.assert_called_once()
+            short = client.get("/api/v1/swing-alerts", params={**query, "short_only": True}).json()
+            self.assertNotIn("macd_preview", short)
+            for bad in (
+                frame.drop(index=75),
+                frame.assign(close=frame.close.mask(frame.index == 79, np.nan)),
+            ):
+                read.return_value = api_rows(bad)
+                self.assertEqual(client.get("/api/v1/swing-alerts", params=query).status_code, 503)
+            read.return_value = api_rows(
+                frame.assign(volume=frame.volume.mask(frame.index == 79, 0))
+            )
+            response = client.get("/api/v1/swing-alerts", params=query)
+            self.assertEqual(response.status_code, 200)
+            self.assertIsNone(response.json()["macd_preview"])
 
 
 class ChanMarketTests(TestCase):
@@ -48,6 +187,7 @@ class ChanMarketTests(TestCase):
             self.assertEqual(summary["chan_position"], full["chan_position"])
             self.assertEqual(full["chan_price"]["stroke_mode"], "new")
             self.assertNotIn("candles", summary)
+            self.assertNotIn("macd_preview", summary)
             self.assertIn("chan_early_warning", full)
             self.assertEqual(full["chan_nested"], [])
             self.assertIn("pullback_500", full["chan_signals"][-1])
@@ -90,6 +230,7 @@ class ChanMarketTests(TestCase):
         self.assertNotIn("breaches", data)
         self.assertEqual(len(data["macd"]), 4)
         self.assertEqual(data["macd"][-1][0], data["closed_through"] - 900)
+        self.assertEqual(data["macd_preview"][0], data["closed_through"])
         for time, dif, dea, histogram in data["macd"]:
             self.assertLess(time, data["closed_through"])
             self.assertAlmostEqual(histogram, dif - dea, places=7)

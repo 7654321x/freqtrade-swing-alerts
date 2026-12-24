@@ -1,5 +1,6 @@
 import test from 'node:test';
 import './indicators.test.mjs';
+import { publishedIndicator } from '../../freqtrade/rpc/api_server/ui/swing-alerts/indicators.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -1487,4 +1488,45 @@ test('archive selected guard levels use the same actual prices without changing 
   assert.deepEqual(selectedTradeScaleRange(a,{tradeLevels:true},'a',25,35),{priceRange:{minValue:90,maxValue:110}});
   assert.equal(selectedTradeScaleRange(a,{},'a',25,35),null);
   assert.equal(weeklyScaleRange(a,{tradeLevels:true},'a',25,35),null);
+});
+
+
+test('MACD updates the latest bar independently, removes missing previews, and replaces on a new candle',()=>{
+  const src=swingSource('app.js');
+  const part=src.slice(src.indexOf('function indicatorRows('),src.indexOf('function renderMainIndicators('));
+  const env={bars:[{time:300}],macdColor:()=> '#009879'};
+  const sync=runInNewContext(part+';syncSeries',env);
+  const calls=[]; const item={key:'hist',histogram:true,series:{setData:rows=>calls.push(['set',Array.from(rows,x=>[x.time,x.value])]),update:row=>calls.push(['update',row.time,row.value])}};
+  const confirmed=new Map([[0,{hist:.83175565}]]);
+  sync(item,new Map([...confirmed,[300,{hist:.65528042}]]),true);
+  sync(item,new Map([...confirmed,[300,{hist:.70122914}]]),false);
+  sync(item,confirmed,false); // no valid point at 300: remove the stale preview from the canvas
+  sync(item,new Map([...confirmed,[300,{hist:.6}]]),false);
+  env.bars=[{time:600}];
+  sync(item,new Map([...confirmed,[300,{hist:.66}],[600,{hist:.7}]]),true);
+  assert.deepEqual(calls,[['set',[[0,.83175565],[300,.65528042]]],['update',300,.70122914],['set',[[0,.83175565]]],
+    ['update',300,.6],['set',[[0,.83175565],[300,.66],[600,.7]]]]);
+});
+
+test('MACD readout labels live preview and historical close separately; missing does not fall back',()=>{
+  const src=swingSource('app.js');
+  const part=src.slice(src.indexOf('let readoutSig'),src.indexOf('function renderStudy('));
+  const node=()=>({hidden:false,children:[],text:'',get textContent(){return this.text},set textContent(s){this.text=s;this.children=[]},replaceChildren(...n){this.children=n;this.text=''},style:{}});
+  const nodes=Object.fromEntries(['readout','indicator-values','values'].map(id=>[id,node()]));
+  const old={time:0,open:10,high:12,low:9,close:11,volume:2}; const current={...old,time:300,close:12};
+  const env={byId:id=>nodes[id],element:(tag,text)=>({textContent:text,style:{}}),quoteText:String,price:String,volume:{format:String},
+    hover:null,bars:[old,current],barsByTime:new Map([[0,old],[300,current]]),preferences:{vol:false}, mainDefs:{},
+    activePane:'macd', publishedStudies:new Set(['macd','kdj','rsi']),eventsAt:()=>[],quantEventsByTime:new Map(),
+    stamp:v=>String(v),seenFormatter:{format:v=>String(v)},macdColor:()=>'',layouts:{macd:{series:[['hist','HIST'],['dif','DIF'],['dea','DEA']]},kdj:{series:[['k','K']]}},
+    data:{closed_through:300,seconds:300,as_of:420,candles:[[0],[300]],macd:[[0,1.20025814,.36850249,.83175565]],macd_preview:[300,1.18760301,.53232259,.65528042],oscillators:[[0,49,50,51,52]]}};
+  env.indicatorCache=new Map(['macd','kdj'].map(type=>[type,publishedIndicator(type,env.data)]));
+  const readout=runInNewContext(part+';readout',env);
+  const printed=()=>nodes.values.children.map(el=>el.textContent).join('|');
+  readout();assert.match(printed(),/DIF 1\.1876/);assert.match(printed(),/DEA 0\.5323/);assert.match(printed(),/HIST 0\.6553/);
+  assert.match(printed(),/420000.*\u672a\u6536\u76d8.*\u5b9e\u65f6\u9884\u89c8/);
+  env.hover=0;readout();assert.match(printed(),/DIF 1\.2003/);assert.match(printed(),/300 \u6536\u76d8/);
+  assert.doesNotMatch(printed(),/\u5b9e\u65f6\u9884\u89c8/);
+  env.hover=null;env.data.macd_preview=null;env.indicatorCache.set('macd',publishedIndicator('macd',env.data));
+  readout();assert.match(nodes.values.textContent,/MACD.*\u9884\u89c8\u4e0d\u53ef\u7528/);
+  env.activePane='kdj';readout();assert.match(printed(),/K 49\.0/);assert.match(printed(),/300 \u6536\u76d8/);
 });
