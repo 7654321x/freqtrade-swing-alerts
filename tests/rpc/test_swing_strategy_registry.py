@@ -48,7 +48,8 @@ class StrategyRegistryTests(TestCase):
         with patch.object(swing_alerts, "public_klines", side_effect=AssertionError):
             listing = self.client.get(URL + "/strategies").json()["strategies"]
             self.assertEqual(
-                [x["id"] for x in listing], ["chan", "swing_5m", "swing_4h", "rule_backtest"]
+                [x["id"] for x in listing],
+                ["chan", "swing_5m", "swing_4h", "rule_backtest", "trend_breakout"],
             )
             self.assertEqual(len({x["group"] for x in listing}), 2)
             for x in listing:
@@ -62,7 +63,7 @@ class StrategyRegistryTests(TestCase):
                 422,
             )
 
-    def test_fifth_adapter_dispatches_and_declares_its_custom_layers_without_route_edits(self):
+    def test_extra_adapter_dispatches_and_declares_its_custom_layers_without_route_edits(self):
         registry = deepcopy(REGISTRY)
 
         @registry.register(
@@ -94,7 +95,10 @@ class StrategyRegistryTests(TestCase):
             patch.object(swing_alerts, "public_klines", return_value=api_rows(bars)),
             patch.object(swing_alerts, "dt_now", return_value=bars.date.iat[-1]),
         ):
-            self.assertEqual(len(self.client.get(URL + "/strategies").json()["strategies"]), 5)
+            self.assertEqual(
+                len(self.client.get(URL + "/strategies").json()["strategies"]),
+                len(REGISTRY.catalog()) + 1,
+            )
             overlay = self.client.get(URL, params={"strategy": "example"}).json()["strategy"]
         self.assertEqual(overlay["id"], "example")
         self.assertEqual(overlay["markers"][0]["control"], overlay["controls"][0]["id"])

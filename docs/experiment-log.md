@@ -141,3 +141,33 @@ python scripts/batch_swing_5m_study.py --until 2026-09-21 --train-days 45 --test
 | 观察期与配置 | 模拟成交 / 同期原生回测 | 漏单、额外单与原因 | 平均滑点偏差 | 资金费偏差 | 扣费净收益差 | 决策 |
 | --- | --- | --- | ---: | ---: | ---: | --- |
 | 待填 | — | — | — | — | — | 待验证 |
+
+## Continuous out-of-sample portfolio research
+
+Two offline entry points use the same historical USD-M candles, funding settlements
+and a continuous account across 45-day training / 15-day test windows. Rules and
+risk grids are fixed before evaluation; training windows are warmup/diagnostic,
+not a license to tune on observed test folds.
+
+```sh
+python scripts/batch_swing_5m_study.py --compounding --sensitivity 0.15 \
+  --datadir user_data/data/swing-v2 --pairs BTC ETH SOL BNB XRP DOGE ADA LINK LTC AVAX --until 2026-12-21
+python scripts/compare_portfolio_candidates.py --datadir user_data/data/swing-v2 --until 2026-12-21
+```
+
+The legacy five-minute and four-hour rules remain the baselines; fixed $150 and
+15%-of-equity positions are distinct comparisons. The candidate replay uses
+risk-based compounding, partial 1.8R exits, ATR trailing, cost-aware space, and
+closed-bar 15m/1h trend or reversal signals. A 50/50 dual-engine account shares
+exposure limits rather than adding independent equity curves. All three modeled
+fee/slippage tiers and applicable ±15% one-factor perturbations are measured.
+Account drawdown uses 5-minute marks, rather than realized closures alone.
+Maker fill and gap assumptions are candle approximations, not exchange fills.
+Funding settlements use historical rates and marks; the chart-only trend
+simulation discloses its shorter window and unavailable funding history.
+
+Reports and ledgers stay under ignored `user_data/study_reports/`, not in Git.
+The promotion gate requires mixed Calmar ≥2, PF ≥1.4, ≥120 trades, positive taker
+return, ≤25% drawdown, and robust stresses; failed candidates do not become
+paper/live trading defaults. Prior historical exploration is not an untouched
+future holdout, so even a passing candidate would require forward monitoring.

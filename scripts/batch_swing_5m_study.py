@@ -234,6 +234,12 @@ def main(argv=None):
     parser.add_argument("--until", type=date.fromisoformat, help="Exclusive UTC end YYYY-MM-DD")
     parser.add_argument("--train-days", type=positive, default=45)
     parser.add_argument("--test-days", type=positive, default=15)
+    parser.add_argument(
+        "--compounding", action="store_true", help="Continuous 5m and 4h baseline accounts"
+    )
+    parser.add_argument(
+        "--sensitivity", type=float, default=0.15, help="Perturb baseline parameters by 15 percent"
+    )
     args = parser.parse_args(argv)
     coins = list(dict.fromkeys(p.split("/")[0] for p in args.pairs))
     until = pd.Timestamp(args.until, tz="UTC") if args.until else None
@@ -246,6 +252,14 @@ def main(argv=None):
             m.candles.date.iloc[-1] + STEP != until for m in markets.values()
         ):
             raise ValueError("Requested UTC end not covered by all markets")
+        if args.compounding:
+            from scripts.swing_study.baseline_report import write_baselines
+
+            folder = write_baselines(
+                markets, args.train_days, args.test_days, args.sensitivity, args.output
+            )
+            print("Reports:", folder)
+            return 0
         report = study(markets, args.train_days, args.test_days)
     except (ValueError, FileNotFoundError, KeyError) as error:
         parser.error(str(error))

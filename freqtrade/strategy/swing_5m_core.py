@@ -50,7 +50,7 @@ class Path:
 OPEN_POSITION = object()
 
 
-def limit_outcome(path, signal, cost):
+def limit_outcome(path, signal, cost, *, price_levels=levels):
     """Use the next open as the quote proxy. An untouched limit expires after one candle."""
     fee, slip = cost
     i, short = signal.index, signal.short
@@ -61,7 +61,7 @@ def limit_outcome(path, signal, cost):
     # Do not award a fill on a touch with unknown queue priority.
     if path.volume[i] <= 0 or (path.high[i] <= entry if short else path.low[i] >= entry):
         return None
-    initial, arm, neutral, target = levels(entry, signal.atr, short, fee, fee)
+    initial, arm, neutral, target = price_levels(entry, signal.atr, short, fee, fee)
     stop = initial
     opposite = path.exit_short if short else path.exit_long
     armed = False
@@ -172,3 +172,32 @@ def portfolio(signals, paths, cost, rules, *, wallet=WALLET, on_skip=None):
         pending[s.pair] = (release_at, s.short, record)
     release(float("inf"))
     return records, dict(skipped)
+
+
+@dataclass(frozen=True)
+class CandidateParams:
+    """Opt-in research parameters; the live paper strategy keeps its frozen legacy defaults."""
+
+    stop_mult: float = 1.8
+    tp_r: float = 1.8
+    trail_mult: float = 2.2
+    slope: float = 0.25
+
+    def __post_init__(self):
+        if not all(
+            np.isfinite(x) and x > 0
+            for x in (self.stop_mult, self.tp_r, self.trail_mult, self.slope)
+        ):
+            raise ValueError("Candidate parameters must be finite positive numbers")
+
+
+def risk_notional(equity, risk_pct, stop_dist_pct, exposure, *, throttled=False, weight=1.0):
+    """Budget risk from latest equity, subject to a per-position and total nominal limit."""
+    if not all(np.isfinite(x) for x in (equity, risk_pct, stop_dist_pct, exposure, weight)):
+        raise ValueError("Non-finite position sizing input")
+    if not 0 < risk_pct <= 1 or not 0 < weight <= 1 or stop_dist_pct <= 0 or exposure < 0:
+        raise ValueError("Invalid position sizing input")
+    if equity <= 0:
+        return 0.0
+    risk = equity * risk_pct * weight * (0.5 if throttled else 1.0)
+    return min(risk / max(stop_dist_pct, 0.008), equity * 1.5, max(0.0, 3.0 * equity - exposure))

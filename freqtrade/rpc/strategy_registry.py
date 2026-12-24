@@ -11,6 +11,7 @@ import pandas as pd
 
 from freqtrade.rpc.quant_overlay import build_quant_5m_overlay
 from freqtrade.rpc.strategy_replay import paper_4h_overlay, rule_overlay, trade_overlay
+from freqtrade.rpc.trend_replay import trend_overlay
 from freqtrade.strategy.chan_structure import LOWER
 from freqtrade.strategy.swing_5m_core import CostTier
 
@@ -110,6 +111,7 @@ class OverlayContext:
     cost_tier: CostTier = "mixed"
     rule_request: Callable[[], dict | None] = lambda: None
     legacy_quant: bool = False
+    daily: Callable[[], pd.DataFrame] | None = None
 
 
 class StrategyRegistry:
@@ -305,3 +307,10 @@ def four_hour(ctx):
 )
 def rule_backtest(ctx):
     return rule_overlay(ctx)
+
+
+@REGISTRY.register(
+    "trend_breakout", "趋势突破（研究候选）", "量化策略", "15m", ["15m", "1h"], BASE_CONTROLS
+)
+def trend_breakout(ctx):
+    return trend_overlay(ctx)

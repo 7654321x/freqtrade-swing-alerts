@@ -33,10 +33,16 @@ __all__ = [
 ]
 
 
-def prepare_5m(market, coin, rules):
+def prepare_5m(market, coin, rules, *, slope_threshold=0.25):
     bars = market.candles
     hourly = resample(bars, "1h")
-    frame = exits(entries(indicators(bars, hourly, bars.date.iloc[-1] + STEP), rules))
+    frame = exits(
+        entries(
+            indicators(bars, hourly, bars.date.iloc[-1] + STEP),
+            rules,
+            slope_threshold=slope_threshold,
+        )
+    )
     buckets = entry_volatility(bars, STEP_SECONDS).vol_bucket.to_numpy()
     dates = pd.DatetimeIndex(frame.date).as_unit("s").asi8
     signals = []

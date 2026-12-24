@@ -77,7 +77,7 @@ class RiskBook:
         return None
 
 
-def levels(entry, atr, short, fee_open, fee_close):
+def levels(entry, atr, short, fee_open, fee_close, *, atr_mult=ATR_MULT, target_r=TARGET_R):
     """Use the same absolute price levels for both directions, before slippage."""
     if not all(isfinite(x) and x > 0 for x in (entry, atr)):
         raise ValueError("Invalid entry price or ATR")
@@ -85,15 +85,15 @@ def levels(entry, atr, short, fee_open, fee_close):
         raise ValueError("Invalid fee")
     stop, activation, neutral = atr_stop_prices(
         entry,
-        max(atr, entry * MIN_RISK / ATR_MULT),
+        max(atr, entry * MIN_RISK / atr_mult),
         is_short=short,
-        stop_mult=ATR_MULT,
+        stop_mult=atr_mult,
         breakeven_r=ARM_R,
         fee_open=fee_open,
         fee_close=fee_close,
         stop_cap=MAX_RISK,
     )
-    target = entry + (entry - stop) * TARGET_R
+    target = entry + (entry - stop) * target_r
     return tuple(float(x) for x in (stop, activation, neutral, target))
 
 
@@ -143,7 +143,7 @@ def indicators(bars, hourly, as_of):
     return merged
 
 
-def entries(frame, rules, *, audit=None):
+def entries(frame, rules, *, audit=None, slope_threshold=0.25):
     """Require the first closed follow-through after a deep sweep or turn."""
     ready = frame.environment_ready & frame.entry_atr.gt(0) & frame.setup_ready
     frame["enter_tag"] = ""
@@ -154,7 +154,9 @@ def entries(frame, rules, *, audit=None):
         follow = offset.gt(0)
         space = frame[f"{side}_space"]
         frame.loc[follow, "expected_move_pct"] = space
-        aligned = frame.slope_1h.le(0.25) if short else frame.slope_1h.ge(-0.25)
+        aligned = (
+            frame.slope_1h.le(slope_threshold) if short else frame.slope_1h.ge(-slope_threshold)
+        )
         enough = space.ge(rules.min_space)
         take = follow & ready & aligned & enough
         if audit is not None:

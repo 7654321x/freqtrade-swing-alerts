@@ -158,9 +158,11 @@ def snapshot(
     shorts = top_short_events(bars, signals, as_of=now, interval=interval)
     base["top_shorts"] = shorts
 
-    def hourly():
-        rows_1h = public_klines(symbol, timeframe="1h", closed_only=True)
-        return validated_market_bars(symbol, rows_1h, now, "1h")
+    def informative(tf):
+        if tf == timeframe:
+            return bars
+        extra = public_klines(symbol, timeframe=tf, closed_only=True)
+        return validated_market_bars(symbol, extra, now, tf)
 
     # Existing 5m review URLs without an explicit strategy continue to work.
     selected = strategy or ("swing_5m" if quant and timeframe == "5m" else "chan")
@@ -212,7 +214,8 @@ def snapshot(
             as_of=now,
             snapshot=result,
             signals=signals,
-            hourly=hourly,
+            hourly=lambda: informative("1h"),
+            daily=lambda: informative("1d"),
             cost_tier=cost_tier,
             rule_request=lambda: get_config().get("rule_request"),
             legacy_quant=quant and strategy is None,

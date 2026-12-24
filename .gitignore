@@ -186,6 +186,7 @@ docker-compose-*.yml
 !/scripts/run_alert_notifier.py
 !/scripts/batch_swing_study.py
 !/scripts/batch_swing_5m_study.py
+!/scripts/compare_portfolio_candidates.py
 !/scripts/analyze_swing_attribution.py
 !/scripts/start_viewer.sh
 !/scripts/start_paper_bot.sh
