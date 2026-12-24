@@ -185,6 +185,8 @@ docker-compose-*.yml
 !/scripts/download_swing_data.py
 !/scripts/run_v1_22_comparative_study.py
 !/scripts/download_multi_year_data.py
+!/scripts/run_v1_23_b2_weekly_study.py
+!/scripts/download_five_minute_data.py
 !/scripts/run_alert_notifier.py
 !/scripts/batch_swing_study.py
 !/scripts/batch_swing_5m_study.py
@@ -216,6 +218,7 @@ docker-compose-*.yml
 !/tests/strategy/test_check_swing_alerts.py
 !/tests/strategy/test_price_action.py
 !/tests/strategy/test_cs_momentum.py
+!/tests/strategy/test_cs_weekly.py
 !/tests/strategy/test_funding_reversal.py
 
 # Local secrets, caches, reports, and databases are never project sources.

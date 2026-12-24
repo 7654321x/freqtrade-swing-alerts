@@ -57,6 +57,7 @@ class StrategyRegistryTests(TestCase):
                     "trend_breakout",
                     "funding_reversal",
                     "cs_momentum",
+                    "cs_regime_weekly",
                 ],
             )
             self.assertEqual(len({x["group"] for x in listing}), 2)

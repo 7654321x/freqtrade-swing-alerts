@@ -612,3 +612,13 @@ def replay_momentum(
             columns=["pre_nav", "pre_gross", "post_nav", "post_gross", "close_nav", "close_gross"],
         )
     return result
+
+
+def __getattr__(name):
+    # Load the new 5m weekly research engine lazily, leaving the archived
+    # 1.22 daily replay's runtime and defaults untouched.
+    if name in ("WeeklyParams", "DEFAULT_WEEKLY_PARAMS", "prepare_weekly", "replay_weekly"):
+        from freqtrade.strategy import cs_weekly
+
+        return getattr(cs_weekly, name)
+    raise AttributeError(name)

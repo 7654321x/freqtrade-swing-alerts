@@ -1,13 +1,13 @@
 import { CandlestickSeries, HistogramSeries, LineSeries, LineStyle, createChart } from './chart.mjs';
 import {
-  chartView, drawRegistryOverlay, strategySummary, chooseStrategy, strategyTimeframe, layerVisible, areaText, chanSummary, activePullback, chanBadges, chaseText, chanPointLabel,
+  chartView, drawRegistryOverlay, weeklyScaleRange, strategySummary, chooseStrategy, strategyTimeframe, layerVisible, areaText, chanSummary, activePullback, chanBadges, chaseText, chanPointLabel,
   alertOverlay, chanMarkers, chanOverlay, chartLabel, followUp, freshCloses, heading, modeAlerts,
   labelPrice, macdColor, markersAt, markerTime, newChanFractals, pattern,
   divergencePoints, duration, indicatorSelection, keyOf, momentumNote, pollDelay, review,
   shortSummary, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, pivotKey, warningOutcome,
   indicatorPreferences, indicatorKeys, studyKeys, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
-} from './signals.js?v=indicators-120';
+} from './signals.js?v=weekly-124';
 import { computeIndicator, publishedIndicator } from './indicators.js?v=indicators-120';
 import { localLogin } from './session.js';
 
@@ -123,7 +123,7 @@ const draw = alertOverlay(chart, candles, price, stamp, () => badgeBounds, (ctx,
   hits = drawRegistryOverlay(ctx, data?.strategy,
     t => chart.timeScale().timeToCoordinate(Math.floor(t/(data?.seconds ?? 1))*(data?.seconds ?? 1)),
     p => candles.priceToCoordinate(p), size, chanLayers, tradeId, selectedRegistryMarker);
-});
+}, (first,last) => weeklyScaleRange(data?.strategy,chanLayers,tradeId,first,last));
 const levelRail = element('div', '', 'level-rail');
 chartHost.after(levelRail);
 let lastLevels = '';

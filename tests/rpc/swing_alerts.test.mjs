@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import {
-  chartView, drawRegistryOverlay, strategySummary, chooseStrategy, strategyTimeframe, layerVisible, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  chartView, drawRegistryOverlay, weeklyScaleRange, strategySummary, chooseStrategy, strategyTimeframe, layerVisible, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, indicatorSelection, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views, visibleWindow,
@@ -1301,4 +1301,38 @@ test('separate BOLL switches preserve alert baseline and never fetch when toggle
   change('markers',false);assert.equal(env.data.boll,null);
   assert.equal(redraws,3);assert.equal(reports,2);
   assert.doesNotMatch(part,/fetch\(|refresh\(|\.click\(/);
+});
+
+
+
+test('weekly selected protective levels scale only their visible historical interval', () => {
+  const levels = [
+    {control:'tradeLevels',trade_id:'a',start_time:20,end_time:40,start_price:90,end_price:90},
+    {control:'tradeLevels',trade_id:'a',start_time:20,end_time:30,start_price:150,end_price:150},
+    {control:'tradeLevels',trade_id:'a',start_time:30,end_time:30,start_price:90,end_price:110},
+    {control:'tradeLevels',trade_id:'b',start_time:20,end_time:40,start_price:1,end_price:300},
+    {control:'trades',trade_id:'a',start_time:20,end_time:40,start_price:3,end_price:300},
+  ];
+  const weekly = {id:'cs_regime_weekly',lines:levels};
+  const shown={tradeLevels:true};
+  assert.deepEqual(weeklyScaleRange(weekly,shown,'a',25,35),{priceRange:{minValue:90,maxValue:150}});
+  assert.deepEqual(weeklyScaleRange(weekly,shown,'a',31,40),{priceRange:{minValue:90,maxValue:90}});
+  assert.equal(weeklyScaleRange(weekly,shown,'a',41,50),null);
+  assert.equal(weeklyScaleRange(weekly,{},'a',25,35),null);
+  assert.equal(weeklyScaleRange({...weekly,id:'cs_momentum'},shown,'a',25,35),null);
+  assert.equal(weeklyScaleRange(weekly,shown,null,25,35),null);
+});
+
+test('weekly scale follows primitive viewport and does not rely on global chart bounds', () => {
+  let primitive, callback;
+  const series={attachPrimitive:p=>{primitive=p;p.attached({requestUpdate:()=>{}});}};
+  const draw=alertOverlay({},series,String,String,()=>[],()=>{},(first,last)=>{
+    callback=[first,last];
+    return {priceRange:{minValue:90,maxValue:150}};
+  });
+  assert.equal(primitive.autoscaleInfo(0,1),null);
+  draw([{time:10},{time:20},{time:30},{time:40}],[],null);
+  assert.deepEqual(primitive.autoscaleInfo(1,2),{priceRange:{minValue:90,maxValue:150}});
+  assert.deepEqual(callback,[20,30]);
+  assert.equal(primitive.autoscaleInfo(4,7),null);
 });

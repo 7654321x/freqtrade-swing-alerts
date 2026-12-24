@@ -90,3 +90,21 @@ python scripts/run_v1_22_comparative_study.py --phase sealed --workers 3
 - A 为资金费拥挤度过滤反转，含不加过滤的同口径对照；B 为市场中性轮动、BTC 大势顺势轮动（震荡对冲或空仓）；C 为预先指定的 50/50 双账户共享风险预算对照。报告保留全部三档成本和固定单因素扰动的失败结果。
 - 封印前固定源码、数据与实验配置。一旦封印已开启，`--resume` 仅可续同一锁定实验的未完成情景，不重新计算已持久化的情景或选择新参数。结果存于本地 `user_data/study_reports/v1_22_comparative_report.md` 和 `v1_22/`；不会被提交至公共仓库。
 - 看盘顶部资金费率反转和跨币种轮动视图只展示固定 Mixed 中心方案的已完成、可校验历史研究成交；不是实时预警。缺少有效收据时明确显示无法核验。Docker 如需复盘，可选仅只读挂载 `user_data/study_reports/v1_22_chart_receipt.json`、`user_data/study_reports/v1_22/protocol_lock.json`、`user_data/study_reports/v1_22/sealed_result.json` 至容器对应路径，避免挂载私人账户配置或完整数据目录。
+
+## 周频 B2 终局研究（实验 v1.23）
+
+在 v1.22 的冻结历史数据与日频对照之外，单独验证一组周频规则。使用完整真实 5 分钟 K 线作为成交带，日线特征仍由已冻结完整小时数据构建，全部特征只使用已完成 K 线、历史结算资金费。
+
+```sh
+python scripts/download_five_minute_data.py
+python scripts/download_five_minute_data.py --verify-only
+python scripts/run_v1_23_b2_weekly_study.py --phase preview --workers 3
+python scripts/run_v1_23_b2_weekly_study.py --phase lock
+python scripts/run_v1_23_b2_weekly_study.py --phase sealed --workers 3
+```
+
+周一评估排名、3 币持仓及 Top/Bottom4 留仓缓冲；震荡或方向失效时退出，不在周中重新开仓。入场限价严格穿价，否则五分钟后市价；Taker 为主裁决。初始保护距离 2.5ATR 且不超过入场价 10%，2.5R 减半并移动至含费保本，后续 3ATR 追踪。使用固定 1.0x、1.5x 及预声明单因素压力，不穷举参数。三段历史已经研究过，不是新的独立未来留出段。只用预注册的同粒度日频对照与旧 v1.22 冻结结果分别比较，不能把不同撮合假设的差异归因单一指标。
+
+用户指定终局判据包含年均 30–60 笔、较日频减少至少 75% 及原有收益/回撤/Calmar/PF/压力门槛；若无候选通过，结束当前十币同数据方向性全自动策略研究。不再为凑指标复用该数据调整参数。没有满足门槛时不启动模拟盘或实盘。
+
+报告 `user_data/study_reports/v1_23_b2_weekly_report.md`、单独实验锁与成交事件（`v1_23_weekly/`）只留本地。看盘周频策略显示通过锁及校验值绑定的 1.0x 研究成交流程（默认 Mixed，Taker 主裁决）；包含初始止损、半仓止盈、保本及真实追踪变化。缺失或不匹配的收据不展示虚构信号。

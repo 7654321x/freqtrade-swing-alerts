@@ -481,6 +481,23 @@ export function strategySummary(drawer) {
     ' · 最大回撤 ' + percent(s.max_drawdown_pct);
 }
 
+// Only the selected weekly research position's actual, visible protective
+// levels extend the price axis. Panning away or hiding its levels restores
+// candle autoscaling; archived studies do not alter their existing behavior.
+export function weeklyScaleRange(overlay, layers, selectedId, first, last) {
+  if (overlay?.id !== 'cs_regime_weekly' || !layers.tradeLevels || !selectedId ||
+      !Number.isFinite(first) || !Number.isFinite(last) || first > last) return null;
+  let minValue = Infinity, maxValue = -Infinity;
+  for (const line of overlay.lines) {
+    if (line.control !== 'tradeLevels' || line.trade_id !== selectedId ||
+        line.end_time < first || line.start_time > last ||
+        !Number.isFinite(line.start_price) || !Number.isFinite(line.end_price)) continue;
+    minValue = Math.min(minValue,line.start_price,line.end_price);
+    maxValue = Math.max(maxValue,line.start_price,line.end_price);
+  }
+  return Number.isFinite(minValue) ? {priceRange:{minValue,maxValue}} : null;
+}
+
 // All coordinates are absolute candle-open seconds and quote prices. Strategy labels and
 // details are supplied by the registry; no trading decision is made by this renderer.
 export function drawRegistryOverlay(ctx, overlay, x, y, size, layers, selectedId, selectedMarker) {
@@ -505,7 +522,12 @@ export function drawRegistryOverlay(ctx, overlay, x, y, size, layers, selectedId
     ctx.setLineDash(l.dash ? [4,3] : []);
     ctx.beginPath();ctx.moveTo(a,c);ctx.lineTo(b,d);ctx.stroke();
     ctx.setLineDash([]);
-    if (l.label) { ctx.fillStyle=ctx.strokeStyle;ctx.fillText(l.label,Math.max(3,Math.min(size.width-45,b+4)),Math.max(12,d-4)); }
+    if (l.label) {
+      ctx.fillStyle=ctx.strokeStyle;
+      const padding = overlay.id === 'cs_regime_weekly' && l.control === 'tradeLevels'
+        ? Math.ceil(ctx.measureText(l.label).width)+4 : 45;
+      ctx.fillText(l.label,Math.max(3,Math.min(size.width-padding,b+4)),Math.max(12,d-4));
+    }
   }
   for (const m of overlay.markers.filter(on)) {
     const px=x(m.time), py=y(m.price);
@@ -804,7 +826,7 @@ export function chanOverlay(chart, series, format = String, renderLevels = () =>
 }
 
 // Lightweight Charts redraws the primitive with the price series during pans and resizes.
-export function alertOverlay(chart, series, formatPrice, formatTime, badgeBounds = () => [], paintReview = () => {}) {
+export function alertOverlay(chart, series, formatPrice, formatTime, badgeBounds = () => [], paintReview = () => {}, reviewScale = () => null) {
   let items = [];
   let confirmations = [];
   let points = [];
@@ -995,6 +1017,11 @@ export function alertOverlay(chart, series, formatPrice, formatTime, badgeBounds
   series.attachPrimitive({
     attached: ({ requestUpdate }) => { redraw = requestUpdate; },
     paneViews: () => [view],
+    autoscaleInfo: (from, to) => {
+      const left = points[Math.max(0, Math.floor(from))];
+      const right = points[Math.min(points.length-1, Math.ceil(to))];
+      return left && right ? reviewScale(left.time,right.time) : null;
+    },
   });
   return (bars, alerts, activeKey, showConfirmations = false) => {
     points = bars;

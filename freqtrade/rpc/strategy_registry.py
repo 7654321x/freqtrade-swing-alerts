@@ -13,6 +13,7 @@ from freqtrade.rpc.quant_overlay import build_quant_5m_overlay
 from freqtrade.rpc.strategy_replay import paper_4h_overlay, rule_overlay, trade_overlay
 from freqtrade.rpc.study_receipt import study_overlay
 from freqtrade.rpc.trend_replay import trend_overlay
+from freqtrade.rpc.weekly_study_receipt import weekly_overlay
 from freqtrade.strategy.chan_structure import LOWER
 from freqtrade.strategy.swing_5m_core import CostTier
 
@@ -347,3 +348,15 @@ def funding_reversal(ctx):
 )
 def cs_momentum(ctx):
     return _visible_study(ctx, "cs_momentum")
+
+
+@REGISTRY.register(
+    "cs_regime_weekly",
+    "强弱轮动 · 周频（1.23 只读研究）",
+    "量化策略",
+    "1d",
+    ["1d", "4h"],
+    BASE_CONTROLS,
+)
+def cs_regime_weekly(ctx):
+    return weekly_overlay(ctx)
