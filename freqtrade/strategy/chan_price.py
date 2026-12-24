@@ -87,33 +87,29 @@ class _StrokeRun:
     ends: list[_Endpoint] = field(default_factory=list)
     skipped: float | None = None
 
-    def add(self, point: _Endpoint, mode: str) -> bool:
-        """Return False if a fast reversal breaks the origin before a legal next leg."""
+    def add(self, point: _Endpoint) -> None:
+        """Extend a new-style stroke; a fast reversal beyond its origin can form a short leg."""
         if not self.ends:
             self.ends.append(point)
-            return True
+            return
         last, pivot = self.ends[-1], point.pivot
         direction = 1 if pivot.side == TOP else -1
         if direction * (pivot.price - last.pivot.price) <= 0:
-            return True
+            return
         if pivot.side == last.pivot.side:
             self.ends[-1] = point
             self.skipped = None
         elif self.skipped is not None and direction * (pivot.price - self.skipped) < 0:
             # A later, weaker fractal must not draw a leg through an earlier extreme.
-            return True
-        elif point.index - last.index >= 4:
-            # Leave one free merged candle between the two three-candle fractals.
-            self.ends.append(point)
-            self.skipped = None
-        elif len(self.ends) > 1 and direction * (pivot.price - self.ends[-2].pivot.price) > 0:
-            if mode == "classic":
-                return False
+            return
+        elif point.index - last.index >= 4 or (
+            len(self.ends) > 1 and direction * (pivot.price - self.ends[-2].pivot.price) > 0
+        ):
+            # Leave one free merged candle, unless a fast reversal breaks the prior origin.
             self.ends.append(point)
             self.skipped = None
         else:
             self.skipped = pivot.price
-        return True
 
 
 def _extend_zone(locked, zones, start):
@@ -232,13 +228,10 @@ def price_structure(
     *,
     interval: pd.Timedelta,
     as_of: pd.Timestamp,
-    stroke_mode="new",
     on_stroke=None,
     on_lock=None,
 ) -> dict:
     """Emit provisional tails on observation; notify locks before the leg can alter its zone."""
-    if stroke_mode not in ("classic", "new"):
-        raise ValueError("Unsupported stroke mode")
     bars = validated_bars(candles, last_open=as_of - interval, interval=interval)
     events, strokes, zones, levels = [], [], [], []
     seconds = int(interval.total_seconds())
@@ -265,8 +258,8 @@ def price_structure(
             events.append(event)
             point = _Endpoint(index, pivot)
             count = len(run.ends)
-            continuous = run.add(point, stroke_mode)
-            if tail and (not continuous or len(run.ends) > count):
+            run.add(point)
+            if tail and len(run.ends) > count:
                 tail["locked_at"] = known
                 if on_lock:
                     on_lock(tail, prior_gg, prior_dd, event["price"])
@@ -276,13 +269,6 @@ def price_structure(
                     prior_gg = max(prior_gg, local_zones[-1]["gg"])
                     prior_dd = min(prior_dd, local_zones[-1]["dd"])
                 tail = None
-            if not continuous:
-                levels = build_key_levels(local_zones, locked) or levels
-                strokes.extend(locked)
-                zones.extend(local_zones)
-                locked, local_zones, start = [], [], 0
-                run = _StrokeRun([point])
-                continue
             if len(run.ends) < 2 or run.ends[-1].pivot != pivot:
                 continue
             prior = run.ends[-2]
@@ -305,6 +291,4 @@ def price_structure(
         if tail:
             strokes.append(tail)
         zones.extend(local_zones)
-    return dict(
-        fractals=events, strokes=strokes, zones=zones, key_levels=levels, stroke_mode=stroke_mode
-    )
+    return dict(fractals=events, strokes=strokes, zones=zones, key_levels=levels, stroke_mode="new")

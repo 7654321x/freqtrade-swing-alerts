@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import {
-  chartView, drawQuantOverlay, quantSummary, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
+  chartView, drawRegistryOverlay, strategySummary, chooseStrategy, strategyTimeframe, layerVisible, areaText, activePullback, placeBadge, chanBadges, chaseText, chanSummary, zoneText, layoutLevels, levelLabel, alertOverlay, chanMarkers, chanOverlay, chartLabel, chartSignals, labelPrice, liveMove, markersAt, markerTime,
   newChanFractals, pattern,
   divergencePoints, duration, filterSignals, indicatorSelection, followUp, freshAlert, heading, keyOf, modeAlerts, momentumNote,
   macdColor, pendingAlert, pollDelay, prominentKeys, review, shortSummary, studyPane, studyPoints, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, freshCloses, pivotKey, warningOutcome,
-  panelFromQuery, bollFromQuery, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
+  bollFromQuery, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
 } from '../../freqtrade/rpc/api_server/ui/swing-alerts/signals.js';
 import { localLogin, paperLogin } from '../../freqtrade/rpc/api_server/ui/swing-alerts/session.js';
 
@@ -235,7 +235,7 @@ test('the summary and daily interval are reachable without changing the default 
   const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
     import.meta.url), 'utf8');
   assert.match(html, /id="short-grid"/);
-  assert.match(html, /data-mode="short" aria-pressed="false"/);
+  assert.match(html, /id="strategy-select"/);
   assert.deepEqual([...html.matchAll(/data-tf="([^"]+)"/g)].map(m=>m[1]), ['1d','4h','1h','15m','5m']);
   assert.equal(studyPane('short','macd'),'macd');
 });
@@ -247,37 +247,50 @@ test('MACD remains selected across modes and the original defaults are unchanged
   }
 });
 
-test('the panel keeps its alert defaults and exposes a separate price-only chart', () => {
-  const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html',
-    import.meta.url), 'utf8');
-  assert.match(html, /data-mode="important" aria-pressed="true"/);
-  assert.doesNotMatch(html, /data-mode="(?:chan|momentum)"|originalLabels|data-stage="watch"/);
-  assert.match(html, /data-mode="deep" aria-pressed="false"/);
-  assert.match(html, /data-mode="classic" aria-pressed="false"/);
-  assert.match(html, /data-strategy="chan" aria-selected="true"/);
-  assert.match(html, /data-layer="all" aria-pressed="false"/);
-  assert.match(html, /data-layer="strokes" aria-pressed="true"/);
-  assert.match(html, /data-layer="zones" aria-pressed="true"/);
-  assert.match(html, /data-layer="confirm" aria-pressed="true"/);
-  assert.match(html, /id="chan-confirmation" role="status"/);
-});
-
-test('two strategies share the independent overlay, watchlist symbol and period matrix', () => {
-  const html = swingSource('index.html');
-  assert.match(html, /id="chart-types"[^>]*role="tablist"/);
-  assert.deepEqual([...html.matchAll(/<button[^>]*role="tab"[^>]*>([^<]+)<\/button>/g)].map(m=>m[1]), ['缠论','量化']);
-  assert.doesNotMatch(html, /<select[^>]*id="symbol"|id="(?:shorts|modes|history|filters)"/);
+test('strategy selection is data-driven and preserves independent indicator controls', () => {
+  const html = swingSource('index.html'), src=swingSource('app.js');
+  assert.match(html, /<select id="strategy-select"[^>]*disabled><\/select>/);
+  assert.match(html, /id="strategy-controls"[^>]*><\/div>/);
+  assert.doesNotMatch(html, /<select[^>]*id="symbol"|id="(?:shorts|chart-types|modes|history|filters|stroke-mode|alert-rules)"|老笔|4H 原版/);
   assert.match(html, /id="active-symbol-badge"[^>]*aria-controls="sidebar"/);
   assert.match(html, /id="indicator-controls"[\s\S]*?id="toggle-boll-alerts"[^>]*aria-pressed="true"[\s\S]*?id="panes"/);
   assert.deepEqual([...html.matchAll(/data-tf="([^"]+)"/g)].map(m=>m[1]),['1d','4h','1h','15m','5m']);
-  assert.ok(html.indexOf('id="quant-drawer"') > html.indexOf('id="chart-footer"'));
-  assert.equal(panelFromQuery('?view=quant'),'quant');
-  for (const search of ['', '?view=chan','?view=bands','?view=boll','?view=unknown']) assert.equal(panelFromQuery(search),'chan');
-  for (const search of ['', '?view=chan','?view=quant']) {
-    assert.equal(bollFromQuery(search,null),true);
-    assert.equal(bollFromQuery(search,'0'),false);
-  }
+  assert.ok(html.indexOf('id="strategy-drawer"') > html.indexOf('id="chart-footer"'));
+  assert.ok(src.includes("authenticatedGet('/api/v1/swing-alerts/strategies'"));
+  assert.match(src,/query.set\('strategy', strategy\)/);
+  assert.doesNotMatch(src,/query.set\('stroke_mode'|query.set\('quant'/);
+  const catalog = [
+    {id:'chan',default_timeframe:'4h',supported_timeframes:['5m','4h','1d']},
+    {id:'swing_5m',default_timeframe:'5m',supported_timeframes:['5m']},
+    {id:'future_x',default_timeframe:'1h',supported_timeframes:['1h','15m']},
+  ];
+  assert.equal(chooseStrategy(catalog,'?view=quant',null).id,'swing_5m');
+  assert.equal(chooseStrategy(catalog,'?view=bands','future_x').id,'chan');
+  assert.equal(chooseStrategy(catalog,'?strategy=future_x','chan').id,'future_x');
+  assert.equal(chooseStrategy(catalog,'','future_x').id,'future_x');
+  assert.equal(chooseStrategy(catalog,'?strategy=unknown','unknown').id,'chan');
+  assert.equal(strategyTimeframe(catalog[2],'5m'),'1h');
+  assert.equal(strategyTimeframe(catalog[2],'15m'),'15m');
   assert.equal(bollFromQuery('?view=bands','0'),true);
+  assert.equal(bollFromQuery('?strategy=future_x','0'),false);
+});
+
+test('strategy controls are drawn dynamically, including a newly registered control and compact more group', () => {
+  const src=swingSource('app.js');
+  const excerpt=src.slice(src.indexOf("let controlsSig = ''"),src.indexOf("byId('toggle-boll-alerts').onclick"));
+  const el=(tag,text='')=>({tag,text,dataset:{},attrs:{},children:[],setAttribute(k,v){this.attrs[k]=v;},
+    append(...a){this.children.push(...a);},replaceChildren(...a){this.children=a;},hidden:false});
+  const nodes=new Map(), env={element:el,chanLayers:{},strategy:'new_adapter',data:null,tip:{},setMore(){}};
+  env.byId=id=>nodes.has(id)?nodes.get(id):nodes.set(id,el('div')).get(id);
+  const render=runInNewContext(excerpt+';renderStrategyControls',env);
+  const controls=[{id:'future',label:'测试图层',default:true},{id:'extra',label:'额外',default:false,group:'more'}];
+  render(controls);
+  const list=env.byId('strategy-controls').children;
+  assert.equal(list[0].dataset.layer,'future');
+  assert.equal(list[0].attrs['aria-pressed'],'true');
+  assert.equal(list[1].children[1].children[0].dataset.layer,'extra');
+  list[0].onclick();assert.equal(env.chanLayers.future,false);
+  render(controls);assert.equal(env.byId('strategy-controls').children[0],list[0]);
 });
 
 test('the Bollinger overlay never contributes extra records to a comparison rule or selected stage', () => {
@@ -299,10 +312,10 @@ test('review controls stay outside the collapsible sidebar and signal details ca
   const chart = html.slice(html.indexOf('id="chart-stage"'), html.indexOf('<aside'));
   const sidebar = html.slice(html.indexOf('<aside'), html.indexOf('</aside>'));
   assert.match(chart, /id="quant-summary" role="status"/);
-  assert.match(chart, /id="quant-five"/);
+  assert.match(chart, /id="drawer-message"/);
   assert.doesNotMatch(sidebar, /id="quant-(five|summary)"/);
   assert.match(html, /<details id="inspector">\s*<summary>.*id="selected"/);
-  assert.match(chart, /<details id="quant-drawer"[^>]*hidden>[\s\S]*?id="trade-prices"[\s\S]*?id="trade-history"/);
+  assert.match(chart, /<details id="strategy-drawer"[^>]*hidden>[\s\S]*?id="trade-prices"[\s\S]*?id="trade-history"/);
   assert.doesNotMatch(sidebar, /id="(?:history|filters|record-title|trade-prices|trade-history|inspector)"/);
   assert.match(sidebar, /id="watchlist-rows"[\s\S]*?id="summary-symbol"[\s\S]*?id="short-grid"/);
 });
@@ -898,8 +911,8 @@ test('Chan chart keeps confirmation controls without a duplicate zone summary', 
   const html = readFileSync(new URL('../../freqtrade/rpc/api_server/ui/swing-alerts/index.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /id="chan-(location|state|levels)"/);
   assert.match(html, /id="chan-confirmation"/);
-  assert.match(html, /data-layer="levels"/);
-  assert.match(html, /data-layer="advance" aria-pressed="true">提前预警/);
+  assert.match(html, /id="strategy-controls"/);
+  assert.ok(swingSource("app.js").includes("advance-key"));
   assert.doesNotMatch(html, /data-layer="(early|nested)"/);
 });
 
@@ -985,23 +998,29 @@ test('focus keeps only A points and wave winners, details restores raw streams, 
   assert.equal(data.chan_nested.length,2);
 });
 
-test('review draws only selected levels, handles exits inside a candle and counts visible closes', () => {
-  const t={id:'a',entry_time:300,exit_time:899,entry_price:100,exit_price:105,side:'long',
-    stop_price:97,breakeven_price:101,target_price:107,exit_reason:'反向平',pnl_pct:4,wallet_pct:.6};
-  const q={supported:true,trades:[t,{...t,id:'b',entry_time:900,exit_time:1200,pnl_pct:-1,wallet_pct:-.15}],
-    vetoed:[{time:600,price:112,side:'short',label:'1H高波动'}]};
-  const lines=[],labels=[];
-  const ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},arc(){},
+test('an unknown strategy draws declared markers, lines, zones, drawer and selected trade levels', () => {
+  const q={id:'future_x',
+    markers:[{id:'entry',trade_id:'a',time:300,price:100,side:'long',kind:'entry',label:'开多',control:'signals'},
+      {id:'exit',trade_id:'a',time:600,price:105,kind:'exit',label:'止盈',control:'signals'},
+      {id:'veto',time:900,price:112,kind:'veto',label:'风控',control:'blocked'}],
+    lines:[{id:'stop',trade_id:'a',start_time:300,end_time:600,start_price:97,end_price:97,control:'levels',selected_only:true},
+      {id:'other',trade_id:'b',start_time:300,end_time:600,start_price:95,end_price:95,control:'levels',selected_only:true}],
+    zones:[{id:'area',start_time:300,end_time:600,low:95,high:110,control:'boxes'}],
+    drawer:{summary:{trades:1,win_pct:100,net_pct:.6,max_drawdown_pct:2.8},trades:[]}};
+  const lines=[],labels=[],boxes=[];
+  const ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(){},lineTo(){},arc(){},fillRect(...a){boxes.push(a);},
     closePath(){},fill(){},stroke(){lines.push(this.strokeStyle);},fillText(s){labels.push(s);}};
-  const draw=opts=>drawQuantOverlay(ctx,q,t=>t/10,p=>p,{width:200,height:200},opts,'a');
-  const hits=draw({trades:true,vetoed:true,tradeLevels:true});
-  assert.deepEqual(labels,['反向平','反向平']);
-  assert.equal(lines.length,7);
-  assert.equal(hits[0].title,'被拦截：1H高波动');
-  assert.deepEqual(hits.filter(h=>h.id==='a').map(h=>h.x),[30,60]);
+  const draw=(opts,selected='a')=>drawRegistryOverlay(ctx,q,t=>t/10,p=>p,{width:200,height:200},opts,selected);
+  const hits=draw({signals:true,blocked:true,levels:true,boxes:true});
+  assert.deepEqual(labels,['开多','止盈','风控']);
+  assert.equal(lines.length,2);
+  assert.deepEqual(hits.map(h=>[h.marker.id,h.x]),[['entry',30],['exit',60],['veto',90]]);
+  assert.deepEqual(boxes,[[30,95,30,15]]);
   assert.deepEqual(draw({}),[]);
-  assert.equal(quantSummary(q,300,900),'共 1 笔 · 胜率 100.0% · 累计净收益 +0.60% · 风控拦截 1 次');
-  assert.match(quantSummary(q,1500,1800),/共 0 笔 · 胜率 —/);
+  assert.equal(layerVisible({control:'signals'},{signals:false}),false);
+  assert.equal(layerVisible({},{signals:false}),true);
+  assert.match(strategySummary(q.drawer),/交易 1 笔 · 胜率 100.00% · 净收益 0.60% · 最大回撤 2.80%/);
+  assert.match(strategySummary({summary:{trades:null,win_pct:null,net_pct:null,max_drawdown_pct:null}}),/交易 — 笔 · 胜率 —/);
 });
 
 
@@ -1056,28 +1075,19 @@ test('crosshair reads by timestamp including zero, falls back to latest, and cle
   assert.doesNotMatch(lookup, /\.find\(/);
 });
 
-test('mode tabs only expose selected state and timeframe changes invalidate the tile signature', () => {
-  const source = swingSource('app.js');
-  const html = swingSource('index.html');
-  const tabs = [...html.matchAll(/<button role="tab"[^>]*>/g)].map(m => m[0]);
-  assert.equal(tabs.length, 2);
-  assert.equal(tabs.filter(tab => tab.includes('aria-selected="true"')).length, 1);
-  tabs.forEach(tab => assert.doesNotMatch(tab, /aria-pressed/));
-  assert.match(swingSource('style.css'), /\.mode-tabs button\[aria-selected="true"\]/);
-  const sync = source.slice(source.indexOf('function syncMode()'), source.indexOf('function selectMode('));
-  const tabsSync = sync.slice(sync.indexOf("for (const tab of strategyTabs)"), sync.indexOf('for (const id'));
-  assert.doesNotMatch(tabsSync, /aria-pressed/);
-  const tilesSync = sync.slice(sync.indexOf('for (const [tf, tile]'), sync.indexOf("for (const b of byId('panes')"));
-  const tile = pressed => ({sig: 'cached', button: {
-    getAttribute: () => pressed, setAttribute: (_, next) => { pressed = next; },
-  }});
-  const first = tile('true'), second = tile('false'), other = tile('false');
-  runInNewContext(tilesSync, {shortTiles: new Map([['4h', first], ['1h', second], ['5m', other]]), timeframe: '1h'});
-  assert.equal(first.button.getAttribute(), 'false');
-  assert.equal(second.button.getAttribute(), 'true');
-  assert.equal(first.sig, '');
-  assert.equal(second.sig, '');
-  assert.equal(other.sig, 'cached');
+test('timeframe changes invalidate tile signatures and unsupported intervals stay visible', () => {
+  const source=swingSource('app.js');
+  const sync=source.slice(source.indexOf('function syncMode()'),source.indexOf('function chooseShort'));
+  const tilesSync=sync.slice(sync.indexOf('for (const [tf,tile]'),sync.indexOf("for (const b of byId('panes')"));
+  const tile = pressed => ({sig:'cached',button:{attrs:{'aria-pressed':pressed,'aria-disabled':'true'},
+    getAttribute(k){return this.attrs[k];},setAttribute(k,v){this.attrs[k]=v;}}});
+  const first=tile('true'),second=tile('false'),other=tile('false');
+  runInNewContext(tilesSync,{shortTiles:new Map([['4h',first],['1h',second],['5m',other]]),timeframe:'1h',supportsTimeframe:tf=>tf==='1h'});
+  assert.equal(first.button.attrs['aria-pressed'],'false');
+  assert.equal(second.button.attrs['aria-pressed'],'true');
+  assert.equal(first.button.attrs['aria-disabled'],'true');
+  assert.equal(second.button.attrs['aria-disabled'],'false');
+  assert.equal(first.sig,'');assert.equal(second.sig,'');assert.equal(other.sig,'cached');
 });
 
 test('footer presets retain real time durations and clamp latest or historical windows to loaded bars', () => {

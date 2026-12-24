@@ -451,14 +451,76 @@ export function visibleWindow(bars, span, anchor) {
 
 // Legacy alert-only links now open the default strategy; an explicit Bollinger link
 // turns the overlay on for that visit without erasing the saved preference.
-export function panelFromQuery(search) {
-  return new URLSearchParams(search).get('view') === 'quant' ? 'quant' : 'chan';
-}
 export function bollFromQuery(search, stored) {
   const view = new URLSearchParams(search).get('view');
   return ['boll', 'bands', 'alerts'].includes(view) || stored !== '0';
 }
 export const sidebarCollapsed = value => value === '1';
+
+// A new strategy needs only a catalog entry and standard primitives, never a UI branch.
+export function chooseStrategy(catalog, search, stored) {
+  const query = new URLSearchParams(search);
+  const legacy = query.get('view');
+  const explicit = query.get('strategy') ?? (legacy === 'quant' ? 'swing_5m' : ['chan','boll','bands','alerts'].includes(legacy) ? 'chan' : null);
+  return catalog.find(s => s.id === explicit) ?? catalog.find(s => s.id === stored) ?? catalog[0] ?? null;
+}
+export const strategyTimeframe = (entry, tf) => entry?.supported_timeframes.includes(tf) ? tf : entry?.default_timeframe ?? tf;
+export const layerVisible = (primitive, layers) => !primitive.control || layers[primitive.control] === true;
+export function strategySummary(drawer) {
+  const s = drawer.summary ?? {};
+  const percent = v => Number.isFinite(v) ? v.toFixed(2) + '%' : '—';
+  return '交易 ' + (Number.isFinite(s.trades) ? s.trades : '—') +
+    ' 笔 · 胜率 ' + percent(s.win_pct) + ' · 净收益 ' + percent(s.net_pct) +
+    ' · 最大回撤 ' + percent(s.max_drawdown_pct);
+}
+
+// All coordinates are absolute candle-open seconds and quote prices. Strategy labels and
+// details are supplied by the registry; no trading decision is made by this renderer.
+export function drawRegistryOverlay(ctx, overlay, x, y, size, layers, selectedId, selectedMarker) {
+  if (!overlay || overlay.renderer === 'chan-structure') return [];
+  const hits = [], on = item => layerVisible(item, layers);
+  const ink = m => m.color ?? (m.kind === 'veto' ? '#758391' : m.side === 'short' ? '#c43850' : '#08785d');
+  const clipped = (a,b,c,d) => [a,b,c,d].every(Number.isFinite) && Math.max(a,b) >= 0 && Math.min(a,b) <= size.width;
+  ctx.save();
+  ctx.font = '500 11px sans-serif';
+  for (const z of overlay.zones.filter(on)) {
+    const a=x(z.start_time), b=x(z.end_time), c=y(z.low), d=y(z.high);
+    if (!clipped(a,b,c,d)) continue;
+    ctx.fillStyle=z.color ?? 'rgba(57,112,191,0.10)';
+    ctx.fillRect(Math.min(a,b),Math.min(c,d),Math.abs(b-a),Math.abs(d-c));
+    if (z.label) { ctx.fillStyle='#4a6072';ctx.fillText(z.label,Math.max(3,a+4),Math.max(12,Math.min(c,d)+12)); }
+  }
+  for (const l of overlay.lines.filter(on)) {
+    if (l.selected_only && l.trade_id !== selectedId) continue;
+    const a=x(l.start_time), b=x(l.end_time), c=y(l.start_price), d=y(l.end_price);
+    if (!clipped(a,b,c,d)) continue;
+    ctx.strokeStyle=l.color ?? '#557b9d';
+    ctx.setLineDash(l.dash ? [4,3] : []);
+    ctx.beginPath();ctx.moveTo(a,c);ctx.lineTo(b,d);ctx.stroke();
+    ctx.setLineDash([]);
+    if (l.label) { ctx.fillStyle=ctx.strokeStyle;ctx.fillText(l.label,Math.max(3,Math.min(size.width-45,b+4)),Math.max(12,d-4)); }
+  }
+  for (const m of overlay.markers.filter(on)) {
+    const px=x(m.time), py=y(m.price);
+    if (!Number.isFinite(px) || !Number.isFinite(py) || px<0 || px>size.width || py<0 || py>size.height) continue;
+    const selected = m.id === selectedMarker || (!!m.trade_id && m.trade_id === selectedId);
+    const color=ink(m), r=selected ? 5 : 4;
+    ctx.strokeStyle=color;ctx.fillStyle=color;
+    ctx.beginPath();
+    if (m.kind === 'veto') {
+      ctx.moveTo(px-r,py-r);ctx.lineTo(px+r,py+r);ctx.moveTo(px+r,py-r);ctx.lineTo(px-r,py+r);ctx.stroke();
+    } else if (m.kind === 'exit') {
+      ctx.arc(px,py,r,0,Math.PI*2);ctx.fill();
+    } else {
+      const dir=m.side==='short'?-1:1;
+      ctx.moveTo(px,py);ctx.lineTo(px-r,py+dir*r*2);ctx.lineTo(px+r,py+dir*r*2);ctx.closePath();ctx.fill();
+    }
+    ctx.fillText(m.label,Math.max(3,Math.min(size.width-60,px+7)),Math.max(12,Math.min(size.height-4,py-6)));
+    hits.push({x:px,y:py,title:m.label+' '+m.price,tradeId:m.trade_id,marker:m});
+  }
+  ctx.restore();
+  return hits;
+}
 
 // Chart geometry is retrospective. Only the right-hand close confirms a fractal.
 // Never feed stroke endpoints or overlap boxes into alerts or outcome statistics.
@@ -947,67 +1009,6 @@ export function alertOverlay(chart, series, formatPrice, formatTime, badgeBounds
   };
 }
 
-export function quantSummary(q, from, to) {
-  const trades = q.trades.filter(t => t.exit_time >= from && t.exit_time < to);
-  const n = trades.length, wins = trades.filter(t => t.pnl_pct > 0).length;
-  const net = trades.reduce((total,t) => total + t.wallet_pct, 0);
-  const blocked = q.vetoed.filter(v => v.time >= from && v.time < to).length;
-  return '共 ' + n + ' 笔 · 胜率 ' + (n ? (100*wins/n).toFixed(1)+'%' : '—') +
-    ' · 累计净收益 ' + (net >= 0 ? '+' : '') + net.toFixed(2) + '% · 风控拦截 ' + blocked + ' 次';
-}
-
-export function drawQuantOverlay(ctx, q, x, y, size, options, selectedId) {
-  if (!q?.supported) return [];
-  const hits = [];
-  const green = '#08785d', red = '#c43850';
-  const line = (a,b,c,d,color,dash) => {
-    ctx.strokeStyle=color;
-    ctx.setLineDash(dash);
-    ctx.beginPath(); ctx.moveTo(a,b); ctx.lineTo(c,d); ctx.stroke();
-    ctx.setLineDash([]);
-  };
-  ctx.save();
-  ctx.lineWidth=1.5;
-  ctx.font='600 12px sans-serif';
-  if (options.vetoed) for (const v of q.vetoed) {
-    const px=x(v.time), wick=y(v.price);
-    if (px == null || wick == null || px < 0 || px > size.width) continue;
-    const py=wick+(v.side==='long' ? 10 : -10);
-    const grey='rgba(102,116,132,.60)';
-    line(px-4,py-4,px+4,py+4,grey,[]);
-    line(px-4,py+4,px+4,py-4,grey,[]);
-    hits.push({x:px,y:py,title:'被拦截：'+v.label});
-  }
-  for (const t of q.trades) {
-    const a=x(t.entry_time), b=x(Math.floor(t.exit_time/300)*300);
-    const c=y(t.entry_price), d=y(t.exit_price);
-    if ([a,b,c,d].includes(null) || b < 0 || a > size.width) continue;
-    const selected=t.id===selectedId;
-    if (selected && options.tradeLevels) {
-      for (const [level,color] of [[t.stop_price,red],[t.breakeven_price,'#778493'],[t.target_price,green]]) {
-        if (level != null && y(level) != null) {
-          const half = a===b ? Math.abs((x(t.entry_time+300) ?? a+6)-a)/2 : 0;
-          line(a-half,y(level),b+half,y(level),color,[3,2]);
-        }
-      }
-    }
-    if (!options.trades) continue;
-    const ink=t.pnl_pct>=0 ? green : red;
-    line(a,c,b,d,ink,[4,3]);
-    const dir=t.side==='long'?1:-1;
-    ctx.fillStyle=dir===1?green:red;
-    ctx.beginPath(); ctx.moveTo(a,c); ctx.lineTo(a-6,c+dir*12); ctx.lineTo(a+6,c+dir*12); ctx.closePath(); ctx.fill();
-    ctx.fillStyle=ink;
-    ctx.beginPath(); ctx.arc(b,d,selected?5:4,0,2*Math.PI); ctx.fill();
-    ctx.fillText(t.exit_reason,Math.max(3,Math.min(size.width-50,b+6)),Math.max(14,d-7));
-    hits.push({x:a,y:c+dir*5,id:t.id,title:(dir===1?'开多 ':'开空 ')+t.entry_price},
-      {x:b,y:d,id:t.id,title:t.exit_reason+' '+t.exit_price+' · '+t.pnl_pct.toFixed(2)+'%'});
-  }
-  ctx.restore();
-  return hits;
-}
-
-// Watchlist configuration contains only public contract symbols, never session data.
 export function watchSymbol(input) {
   const code = typeof input === 'string' ? input.trim().toUpperCase() : '';
   return /^[A-Z0-9]{1,20}USDT$/.test(code) ? code : null;

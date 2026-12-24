@@ -73,9 +73,7 @@ def _aligned_means(bars: pd.DataFrame, timeframe: str, lower: dict) -> dict:
     return result
 
 
-def chan_snapshot(
-    bars, timeframe, now, *, stroke_mode="new", chart=None, lower=None, summary_only=False
-):
+def chan_snapshot(bars, timeframe, now, *, chart=None, lower=None, summary_only=False):
     """Shared by summary tiles, the chart and the opt-in notifier without sub-bar requests."""
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
     closed = bars.loc[bars.date + interval <= now].tail(500)
@@ -89,7 +87,7 @@ def chan_snapshot(
     if "volume" in visible:
         visible = visible.loc[visible.volume.gt(0)]
     changes = {} if lower else None
-    result = chan_analysis(visible, interval, now, macd, stroke_mode, changes=changes)
+    result = chan_analysis(visible, interval, now, macd, changes=changes)
     current = not visible.empty and visible.date.iloc[-1] + interval == now.floor(interval)
     if summary_only:
         return {
@@ -132,7 +130,6 @@ def structure_snapshot(
     now: pd.Timestamp,
     *,
     breaches: bool = True,
-    stroke_mode="new",
 ) -> dict:
     """Only reading a current chart can request public sub-bars. History stays offline."""
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
@@ -154,7 +151,7 @@ def structure_snapshot(
     chart = chan_chart(closed, timeframe, as_of=now, lower_means=means, breaches=breaches)
     return {
         **chart,
-        **chan_snapshot(bars, timeframe, now, stroke_mode=stroke_mode, chart=chart, lower=lower),
+        **chan_snapshot(bars, timeframe, now, chart=chart, lower=lower),
         "lower_timeframe": LOWER[timeframe],
         "lower_missing": len(closed) - len(means),
     }

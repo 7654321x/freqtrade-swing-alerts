@@ -64,9 +64,9 @@ class PriceOnlyTests(TestCase):
             }
         )
 
-    def draw(self, bars, until=None, mode="new"):
+    def draw(self, bars, until=None):
         as_of = bars.date.iloc[-1] + self.step if until is None else until
-        return price_structure(bars, interval=self.step, as_of=as_of, stroke_mode=mode)
+        return price_structure(bars, interval=self.step, as_of=as_of)
 
     def test_live_early_break_and_late_fractal_are_disposable(self):
         for sign, side in [(1, "top"), (-1, "bottom")]:
@@ -215,17 +215,16 @@ class PriceOnlyTests(TestCase):
             (stroke,) = self.draw(bars)["strokes"]
             self.assertEqual(stroke["end"], bars.date.iloc[7].timestamp())
 
-    def test_short_reversal_across_origin_splits_the_drawing_without_moving_a_locked_leg(self):
-        bars = self.bars([12, 10, 12, 14, 15, 18, 14, 8, 11, 13, 15, 17, 16])
-        before = self.draw(bars.iloc[:9], mode="classic")
-        first, second = self.draw(bars, mode="classic")["strokes"]
-        self.assertEqual(before["strokes"], [first])
-        self.assertEqual(first["end"], bars.date.iloc[5].timestamp())
-        self.assertEqual(first["locked_at"], bars.date.iloc[9].timestamp())
-        self.assertEqual(second["start"], bars.date.iloc[7].timestamp())
-        self.assertIsNone(second["locked_at"])
+    def test_real_data_gap_splits_strokes_even_on_an_origin_break(self):
+        first = self.bars([12, 10, 12, 14, 15, 18, 14, 8, 11, 13, 15, 17, 16])
+        next_run = first.assign(date=first.date + self.step * (len(first) + 2))
+        separated = self.draw(pd.concat([first, next_run], ignore_index=True))
+        self.assertTrue(self.draw(first)["strokes"])
+        self.assertEqual(
+            separated["strokes"], self.draw(first)["strokes"] + self.draw(next_run)["strokes"]
+        )
 
-    def test_new_mode_bridges_early_break_without_rewriting_locked_history(self):
+    def test_new_strokes_bridge_early_break_without_rewriting_locked_history(self):
         for sign in (1, -1):
             bars = self.bars(
                 [50 + sign * p for p in [12, 10, 12, 14, 15, 18, 14, 8, 11, 13, 15, 17, 16]]
@@ -242,8 +241,6 @@ class PriceOnlyTests(TestCase):
                     [s for s in legs if s["locked_at"] and s["locked_at"] <= now],
                 )
                 self.assertTrue(all(level["since"] <= now for level in result["key_levels"]))
-        with self.assertRaises(ValueError):
-            self.draw(bars, mode="invalid")
 
 
 class ChanTests(TestCase):

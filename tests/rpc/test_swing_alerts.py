@@ -164,7 +164,7 @@ class SwingApiTests(TestCase):
                 )
 
     def test_ui_assets_and_isolation(self):
-        self.assertIn("4H 顶底预警", self.client.get("/").text)
+        self.assertIn('id="strategy-select"', self.client.get("/").text)
         for path in (
             "app.js",
             "signals.js",

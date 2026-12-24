@@ -14,9 +14,10 @@ from starlette.responses import FileResponse
 
 from freqtrade.data.converter import ohlcv_to_dataframe
 from freqtrade.enums import CandleType, RunMode
-from freqtrade.rpc.api_server.deps import get_rpc_optional
+from freqtrade.rpc.api_server.deps import get_config, get_rpc_optional
 from freqtrade.rpc.chan_market import chan_snapshot, structure_snapshot
 from freqtrade.rpc.rpc import RPC
+from freqtrade.rpc.strategy_registry import REGISTRY, OverlayContext
 from freqtrade.rpc.swing_annotations import is_swing_market
 from freqtrade.rpc.swing_market_data import (
     InvalidCandleSequence,
@@ -103,7 +104,7 @@ def chart_candles(bars: pd.DataFrame) -> list:
 
 
 @lru_cache(maxsize=32)
-def _closed_tile(closed_rows, through, timeframe, structure, stroke_mode):
+def _closed_tile(closed_rows, through, timeframe, structure):
     # A tile depends only on the closed history. Use actual values, not just timestamps:
     # if a source corrects any candle the result is recomputed, even within one interval.
     closed = pd.DataFrame(closed_rows, columns=["date", "open", "high", "low", "close", "volume"])
@@ -115,9 +116,7 @@ def _closed_tile(closed_rows, through, timeframe, structure, stroke_mode):
         )
     }
     if structure:
-        result.update(
-            chan_snapshot(closed, timeframe, through, stroke_mode=stroke_mode, summary_only=True)
-        )
+        result.update(chan_snapshot(closed, timeframe, through, summary_only=True))
     return result
 
 
@@ -131,7 +130,7 @@ def snapshot(
     breaches: bool = True,
     short_only: bool = False,
     quant: bool = False,
-    stroke_mode: Literal["new", "classic"] = "new",
+    strategy: str | None = None,
     cost_tier: CostTier = "mixed",
 ) -> dict:
     bars = validated_market_bars(symbol, rows, now, timeframe)
@@ -152,21 +151,20 @@ def snapshot(
         closed_rows = tuple(bars.iloc[:-1].itertuples(index=False, name=None))
         return {
             **base,
-            **deepcopy(_closed_tile(closed_rows, current, timeframe, structure, stroke_mode)),
+            **deepcopy(_closed_tile(closed_rows, current, timeframe, structure)),
         }
     signals, pending = price_action_snapshot(bars, as_of=now, interval=interval)
     shorts = top_short_events(bars, signals, as_of=now, interval=interval)
     base["top_shorts"] = shorts
-    if quant:
-        if timeframe == "5m":
-            from freqtrade.rpc.quant_overlay import build_quant_5m_overlay
 
-            hourly = validated_market_bars(
-                symbol, public_klines(symbol, timeframe="1h", closed_only=True), now, "1h"
-            )
-            base["quant_overlay"] = build_quant_5m_overlay(bars, hourly, now, cost_tier=cost_tier)
-        else:
-            base["quant_overlay"] = {"supported": False, "message": "量化复盘仅支持 5m 周期"}
+    def hourly():
+        rows_1h = public_klines(symbol, timeframe="1h", closed_only=True)
+        return validated_market_bars(symbol, rows_1h, now, "1h")
+
+    # Existing 5m review URLs without an explicit strategy continue to work.
+    selected = strategy or ("swing_5m" if quant and timeframe == "5m" else "chan")
+    if quant and strategy is None and timeframe != "5m":
+        base["quant_overlay"] = {"supported": False, "message": "量化复盘仅支持 5m 周期"}
     preview = None
     if timeframe == "4h" and not pending.empty:
         candidate = pending.iloc[0]
@@ -176,12 +174,12 @@ def snapshot(
             "price": float(candidate.price),
             "deep": bool(candidate.deep),
         }
-    return {
+    result = {
         **(
-            structure_snapshot(
-                symbol, timeframe, bars, now, breaches=breaches, stroke_mode=stroke_mode
-            )
+            structure_snapshot(symbol, timeframe, bars, now, breaches=breaches)
             if structure or timeframe != "4h"
+            else chan_snapshot(bars, timeframe, now)
+            if selected == "chan"
             else {}
         ),
         **base,
@@ -204,6 +202,22 @@ def snapshot(
             if timeframe == "4h"
         ],
     }
+    result["strategy"] = REGISTRY.render(
+        selected,
+        OverlayContext(
+            symbol=symbol,
+            timeframe=timeframe,
+            bars=bars,
+            as_of=now,
+            snapshot=result,
+            signals=signals,
+            hourly=hourly,
+            cost_tier=cost_tier,
+            rule_request=lambda: get_config().get("rule_request"),
+            legacy_quant=quant and strategy is None,
+        ),
+    )
+    return result
 
 
 def monitor_snapshot(
@@ -215,7 +229,7 @@ def monitor_snapshot(
     breaches: bool = True,
     short_only: bool = False,
     quant: bool = False,
-    stroke_mode: Literal["new", "classic"] = "new",
+    strategy: str | None = None,
     cost_tier: CostTier = "mixed",
 ) -> dict:
     """Use the paper bot's actual closed candles. Only fetch the live bar separately."""
@@ -231,7 +245,7 @@ def monitor_snapshot(
             short_only=short_only,
             quant=quant,
             cost_tier=cost_tier,
-            stroke_mode=stroke_mode,
+            strategy=strategy,
         )
     pair = symbol.removesuffix("USDT") + "/USDT:USDT"
     bot = rpc._freqtrade if rpc is not None else None
@@ -251,7 +265,7 @@ def monitor_snapshot(
             short_only=short_only,
             quant=quant,
             cost_tier=cost_tier,
-            stroke_mode=stroke_mode,
+            strategy=strategy,
         )
 
     live = public_klines(symbol, limit=2)
@@ -276,7 +290,7 @@ def monitor_snapshot(
         short_only=short_only,
         quant=quant,
         cost_tier=cost_tier,
-        stroke_mode=stroke_mode,
+        strategy=strategy,
     )
     result["paper_bot"] = {
         "state": str(bot.state),
@@ -290,16 +304,28 @@ def monitor_snapshot(
 def swing_alerts(
     response: Response,
     symbol: Annotated[str, Query(pattern=r"^[A-Z0-9]{1,20}USDT$")] = "ETHUSDT",
-    timeframe: Literal["1d", "4h", "1h", "15m", "5m"] = "4h",
+    timeframe: Literal["1d", "4h", "1h", "15m", "5m"] | None = None,
     structure: bool = False,
     rpc: RPC | None = Depends(get_rpc_optional),
     breaches: bool = True,
     short_only: bool = False,
     quant: bool = False,
-    stroke_mode: Literal["new", "classic"] = "new",
+    strategy: str | None = None,
     cost_tier: CostTier = "mixed",
 ):
     response.headers["Cache-Control"] = "no-store"
+    try:
+        # Matrix requests describe the selected market, not the active chart strategy.
+        if short_only:
+            timeframe = timeframe or "4h"
+        else:
+            timeframe = REGISTRY.timeframe(
+                strategy or ("swing_5m" if quant and timeframe == "5m" else "chan"), timeframe
+            )
+    except KeyError as error:
+        raise HTTPException(400, "未知看盘策略。") from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     try:
         return monitor_snapshot(
             symbol,
@@ -310,13 +336,18 @@ def swing_alerts(
             short_only=short_only,
             quant=quant,
             cost_tier=cost_tier,
-            stroke_mode=stroke_mode,
+            strategy=strategy,
         )
     except ccxt.BadSymbol as error:
         raise HTTPException(404, "币安 U 本位合约中未找到这个代码。") from error
     except (ccxt.BaseError, ValueError, TypeError, IndexError) as error:
         logger.warning("%s candles unavailable for %s: %s", timeframe, symbol, error)
         raise HTTPException(502, "未能获取有效的币安行情。稍后自动重试。") from error
+
+
+@router.get("/swing-alerts/strategies")
+def swing_strategies():
+    return {"strategies": REGISTRY.catalog()}
 
 
 @router.get("/swing-alerts/watchlist")

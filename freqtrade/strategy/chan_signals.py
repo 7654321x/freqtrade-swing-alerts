@@ -185,7 +185,7 @@ def _locked_extreme_event(leg, prior_gg, prior_dd, close, atr, macd, extremes, s
     )
 
 
-def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new", *, changes=None):
+def chan_analysis(bars, interval, as_of, macd_rows, *, changes=None):
     closed = bars.loc[bars.date + interval <= as_of]
     if "volume" not in closed:
         closed = closed.assign(volume=1)
@@ -261,7 +261,6 @@ def chan_analysis(bars, interval, as_of, macd_rows, stroke_mode="new", *, change
         bars,
         interval=interval,
         as_of=as_of,
-        stroke_mode=stroke_mode,
         on_stroke=observe,
         on_lock=observe_lock,
     )

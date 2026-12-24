@@ -28,7 +28,7 @@ def microbars(bars, tf):
 
 
 class ChanMarketTests(TestCase):
-    def test_chan_summary_and_full_chart_agree_across_modes_and_timeframes(self):
+    def test_chan_summary_and_full_chart_agree_across_timeframes(self):
         for tf in LOWER:
             seconds = SECONDS[tf]
             bars, step, _ = sample(seconds=seconds)
@@ -39,25 +39,20 @@ class ChanMarketTests(TestCase):
                 for i, p in enumerate(prices)
             ]
             rows.append([int(now.timestamp()) * 1000, 100, 900, 1, 100, 50])
-            for mode in ("classic", "new"):
-                with patch("freqtrade.rpc.chan_market._lower_bars", return_value={}) as lower:
-                    summary = snapshot(
-                        "ETHUSDT", rows, now, tf, True, short_only=True, stroke_mode=mode
-                    )
-                    lower.assert_not_called()
-                    full = snapshot("ETHUSDT", rows, now, tf, True, stroke_mode=mode)
-                self.assertTrue(full["chan_signals"])
-                self.assertEqual(summary["chan_signals"], full["chan_signals"][-1:])
-                self.assertEqual(summary["chan_position"], full["chan_position"])
-                self.assertEqual(full["chan_price"]["stroke_mode"], mode)
-                self.assertNotIn("candles", summary)
-                self.assertIn("chan_early_warning", full)
-                self.assertEqual(full["chan_nested"], [])
-                self.assertIn("pullback_500", full["chan_signals"][-1])
-                self.assertTrue(
-                    all(s["confirmed_at"] <= now.timestamp() for s in full["chan_signals"])
-                )
-                self.assertTrue(all(v["price"] < 900 for v in full["chan_price"]["key_levels"]))
+            with patch("freqtrade.rpc.chan_market._lower_bars", return_value={}) as lower:
+                summary = snapshot("ETHUSDT", rows, now, tf, True, short_only=True)
+                lower.assert_not_called()
+                full = snapshot("ETHUSDT", rows, now, tf, True)
+            self.assertTrue(full["chan_signals"])
+            self.assertEqual(summary["chan_signals"], full["chan_signals"][-1:])
+            self.assertEqual(summary["chan_position"], full["chan_position"])
+            self.assertEqual(full["chan_price"]["stroke_mode"], "new")
+            self.assertNotIn("candles", summary)
+            self.assertIn("chan_early_warning", full)
+            self.assertEqual(full["chan_nested"], [])
+            self.assertIn("pullback_500", full["chan_signals"][-1])
+            self.assertTrue(all(s["confirmed_at"] <= now.timestamp() for s in full["chan_signals"]))
+            self.assertTrue(all(v["price"] < 900 for v in full["chan_price"]["key_levels"]))
 
     def test_open_parent_loads_only_completed_children_after_cached_history(self):
         bars = path("1h")
@@ -86,9 +81,10 @@ class ChanMarketTests(TestCase):
             patch(f"{scope}.dt_now", return_value=now),
             patch("freqtrade.rpc.chan_market._lower_bars", return_value=microbars(bars, "15m")),
         ):
-            data = client.get(
-                "/api/v1/swing-alerts?symbol=ANTUSDT&timeframe=15m&structure=true&breaches=false"
-            ).json()
+            url = "/api/v1/swing-alerts?symbol=ANTUSDT&timeframe=15m&structure=true&breaches=false"
+            data = client.get(url).json()
+            # Bookmarked URLs still load; an obsolete query must never select a different engine.
+            self.assertEqual(client.get(url + "&stroke_mode=classic").json(), data)
         self.assertEqual(data["symbol"], "ANTUSDT")
         self.assertTrue(all(len(row) == 5 for row in data["oscillators"]))
         self.assertNotIn("breaches", data)
