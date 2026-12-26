@@ -11,7 +11,21 @@ from freqtrade.strategy.price_action import LOOKBACK, WARMUP, validated_bars
 
 
 LOWER = {"1d": "4h", "4h": "1h", "1h": "15m", "15m": "5m", "5m": "1m"}
-SECONDS = {"1d": 86_400, "4h": 14_400, "1h": 3_600, "15m": 900, "5m": 300, "1m": 60}
+# Native Binance USD-M periods from one minute through one day.
+SECONDS = {
+    "1m": 60,
+    "3m": 180,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "2h": 7200,
+    "4h": 14_400,
+    "6h": 21_600,
+    "8h": 28_800,
+    "12h": 43_200,
+    "1d": 86_400,
+}
 TREND_WINDOW = 12
 
 
@@ -219,7 +233,7 @@ def chan_chart(candles, timeframe, *, as_of, lower_means=None, breaches: bool = 
 
 
 def _closed_segments(candles, timeframe, as_of):
-    if timeframe not in LOWER:
+    if timeframe not in SECONDS:
         raise ValueError("Unsupported structure timeframe")
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
     bars = validated_bars(candles, last_open=as_of - interval, interval=interval)

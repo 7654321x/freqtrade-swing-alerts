@@ -21,6 +21,7 @@ from freqtrade.rpc.chan_market import chan_snapshot, live_macd_preview, structur
 from freqtrade.rpc.rpc import RPC
 from freqtrade.rpc.strategy_registry import REGISTRY, OverlayContext
 from freqtrade.rpc.swing_annotations import is_swing_market
+from freqtrade.rpc.swing_market_context import period_context
 from freqtrade.rpc.swing_market_data import (
     InvalidCandleSequence,
     PublicWindow,
@@ -357,6 +358,54 @@ def swing_alerts(
     except (ccxt.BaseError, ValueError, TypeError, IndexError) as error:
         logger.warning("%s candles unavailable for %s: %s", timeframe, symbol, error)
         raise HTTPException(502, "未能获取有效的币安行情。稍后自动重试。") from error
+
+
+@router.get("/swing-alerts/market-context")
+def swing_market_context(
+    response: Response,
+    symbol: Annotated[str, Query(pattern=r"^[A-Z0-9]{1,20}USDT$")] = "ETHUSDT",
+    timeframe: str = "15m",
+    candles: Annotated[int, Query(ge=5, le=100)] = 5,
+):
+    """Market evidence from Binance USD-M only, independent of any configured robot."""
+    response.headers["Cache-Control"] = "no-store"
+    if timeframe not in SECONDS:
+        raise HTTPException(422, f"支持的周期为 {', '.join(SECONDS)}。")
+    try:
+        # Fetch shorter bars last to reduce the chance of crossing their close time.
+        windows = {
+            tf: public_klines(symbol, timeframe=tf, closed_only=tf != timeframe)
+            for tf in reversed(SECONDS)
+        }
+        now = pd.Timestamp(dt_now()).floor("s")
+        context = {}
+        for tf in SECONDS:
+            rows = windows[tf]
+            bars = validated_market_bars(symbol, rows, now, tf)
+            interval = pd.Timedelta(seconds=SECONDS[tf])
+            observed = (
+                pd.Timestamp(rows.fetched_at, unit="s", tz="UTC")
+                if isinstance(rows, PublicWindow)
+                else None
+            )
+            if observed is None or not now.floor(interval) <= observed <= now:
+                raise HTTPException(503, f"{tf} 行情观察时间尚未同步。请稍后重试。")
+            context[tf] = period_context(
+                bars, tf, observed, include_preview=tf == timeframe, candle_count=candles
+            )
+        return {
+            "schema": "swing-alerts/market-context/v1",
+            "symbol": symbol,
+            "market": "binance_usdm_perpetual",
+            "timeframe": timeframe,
+            "as_of": int(now.timestamp()),
+            "periods": context,
+        }
+    except ccxt.BadSymbol as error:
+        raise HTTPException(404, "币安 U 本位合约中未找到这个代码。") from error
+    except (ccxt.BaseError, ValueError, TypeError, IndexError, OverflowError) as error:
+        logger.warning("Market context unavailable for %s: %s", symbol, error)
+        raise HTTPException(502, "未能获取有效的币安行情。请稍后重试。") from error
 
 
 @router.get("/swing-alerts/strategies")

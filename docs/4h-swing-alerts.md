@@ -44,6 +44,14 @@
 
 `GET /api/v1/swing-alerts/strategies` 返回策略目录；主行情接口使用 `strategy=<id>`，支持推荐周期与允许周期校验。既有 `?view=chan`、`?view=quant` 书签仍可打开，旧笔参数不再选择策略版本。新适配器在 `freqtrade/rpc/strategy_registry.py` 用 `REGISTRY.register` 注册元数据、图层控制和适配器，返回 `markers`、`lines`、`zones`、可选 `drawer`；通用图元、交易明细、绩效和控件无需针对策略 ID 修改前端。时间字段用 Unix 秒，收益字段以百分数表示，未知值是 `null`。缠论结构使用声明式 `renderer` 复用专业画法。
 
+### AI 行情接口
+
+独立看板启动后，AI 客户端可调用 `GET /api/v1/swing-alerts/market-context`。[读取 ETH 全周期行情](http://127.0.0.1:8097/api/v1/swing-alerts/market-context?symbol=ETHUSDT&timeframe=15m&candles=20)示例使用本机地址。`symbol` 默认为 ETHUSDT，`timeframe` 选择盘中预览周期，默认为 15m。`candles` 指定每周期最多返回多少根已收盘 K 线，默认 5 根，范围 5 至 100 根。同一接口经 Freqtrade API 服务调用时沿用其登录认证。
+
+- `schema` 为 `swing-alerts/market-context/v1`。一次返回币安原生的 `1m`、`3m`、`5m`、`15m`、`30m`、`1h`、`2h`、`4h`、`6h`、`8h`、`12h`、`1d`。各周期提供已收盘 K 线、EMA50 方向、MACD 柱及变化、RSI、KDJ、ATR14、相对成交量、中枢、关键位和最近确认信号。EMA50 方向按价格相对均线的位置及最近三根均线变化同向判定，其他情况为 `mixed`。相对成交量以之前 20 根均量为基准。预热不足的读数为 `null`。
+- 时间使用 UTC Unix 秒。`as_of` 是整份数据的校验时间。`observed_at` 是各周期从币安采集的时间，`closed_through` 是最近一次收盘时间。分型和信号保留各自的极值位置与确认时间。所选周期的 `preview` 只表示当时仍在走的 K 线，`confirmed` 固定为 `false`。
+- 分析时可先看 4h 方向，再看 1h 中枢与重要价位，最后用所选周期已收盘的量价和动能确认。按需轮询时，可使用合约、周期和 `closed_through` 对已收盘分析去重。遇到 `502` 或 `503` 等待后重试，成功收到完整行情后再判断。接口只返回公开行情证据，模型调用由客户端发起。
+
 4H 深度波段调用 Swing4hPaper 的真实出入场信号和默认固定止损、止盈、24 小时离场规则进行单合约 K 线回放，未启用可选 ATR 回调，不是原生撮合或实盘。规则回测仅使用显式配置中的有效 `rule_request` 与 RuleBacktestStrategy；没有有效配置、周期合约不匹配或历史不足时显示空态和未知绩效，不读取其他账户或配置。两者均按下一根开盘、同根双触先止损、已平仓权益统计，不含未平仓盈亏或资金费；抽屉声明各自回放假设。需要严谨原生回测时应另用原生回测入口。
 后台默认不发送缠论通知。启用后 `ALERT_CHAN_MODE=focus`（默认）只发 A 级，设为 `all` 可恢复全部已订阅类型。可在通知进程的环境中设置 `ALERT_CHAN_SIGNALS=1S,2S,3S` 或 `1S,2S,3S,1B,2B,3B`。后台采用新笔，沿用现有渠道、时效限制和 SQLite 去重。可用 `python scripts/run_alert_notifier.py --dry-run --once` 预览。观察提示和失效参考仅用于复盘，不自动下单，也不保证盈利。
 

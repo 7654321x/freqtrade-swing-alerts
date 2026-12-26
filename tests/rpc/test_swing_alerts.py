@@ -12,7 +12,7 @@ from freqtrade.rpc.api_server import ApiServer
 from freqtrade.rpc.api_server.deps import get_api_config, get_rpc_optional
 from freqtrade.rpc.api_server.swing_alerts import public_klines
 from freqtrade.rpc.swing_annotations import swing_annotations
-from freqtrade.rpc.swing_market_data import PublicKlines, _public_exchange
+from freqtrade.rpc.swing_market_data import PublicKlines, PublicWindow, _public_exchange
 from freqtrade.strategy.chan_structure import LOWER, SECONDS
 from freqtrade.strategy.price_action import BAR, WARMUP
 from swing_viewer import app, create_app
@@ -23,6 +23,8 @@ from user_data.strategies.Swing4hPaper import Swing4hTopShortPaper
 
 SCOPE = "freqtrade.rpc.api_server.swing_alerts"
 URL = "/api/v1/swing-alerts"
+CONTEXT_URL = URL + "/market-context"
+CONTEXT_PERIODS = ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d")
 
 
 def sample():
@@ -30,6 +32,19 @@ def sample():
     prices = [[100, 105, 95, 100]] * 22 + [[104, 110, 99, 101], [96, 101, 90, 99]]
     rows = [[int((start + i * BAR).timestamp()) * 1000, *p, 150] for i, p in enumerate(prices)]
     return rows, start + 23 * BAR + pd.Timedelta("1min")
+
+
+def context_windows(now):
+    windows = {}
+    for frame in CONTEXT_PERIODS:
+        step = pd.Timedelta(seconds=SECONDS[frame])
+        start = now.floor(step) - 79 * step
+        rows = [
+            [int(t.timestamp()) * 1000, 100 + i, 103 + i, 99 + i, 102 + i, 10 + i]
+            for i, t in enumerate(pd.date_range(start, periods=80, freq=step))
+        ]
+        windows[frame] = PublicWindow(rows, int(now.timestamp()) - 1)
+    return windows
 
 
 class SwingApiTests(TestCase):
@@ -74,6 +89,83 @@ class SwingApiTests(TestCase):
     def setUp(self):
         self.client = TestClient(app, base_url="http://127.0.0.1")
         self.addCleanup(self.client.close)
+
+    def test_market_context_uses_each_closed_period_and_keeps_preview_separate(self):
+        now = pd.Timestamp("2026-01-01T13:07:12Z")
+        windows = context_windows(now)
+
+        def read(symbol, *, timeframe, closed_only):
+            self.assertEqual(symbol, "BTCUSDT")
+            self.assertEqual(closed_only, timeframe != "1m")
+            return windows[timeframe]
+
+        query = {"symbol": "BTCUSDT", "timeframe": "1m"}
+        with (
+            patch(f"{SCOPE}.public_klines", side_effect=read) as fetch,
+            patch(f"{SCOPE}.dt_now", return_value=now),
+            patch("freqtrade.rpc.chan_market._lower_bars") as lower,
+        ):
+            response = self.client.get(CONTEXT_URL, params=query)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(fetch.call_count, len(CONTEXT_PERIODS))
+            body = response.json()
+            self.assertEqual(body["schema"], "swing-alerts/market-context/v1")
+            self.assertEqual(body["market"], "binance_usdm_perpetual")
+            self.assertEqual(body["symbol"], "BTCUSDT")
+            self.assertEqual(body["as_of"], int(now.timestamp()))
+            self.assertEqual(tuple(body["periods"]), CONTEXT_PERIODS)
+            for tf, period in body["periods"].items():
+                with self.subTest(timeframe=tf):
+                    expected = int(now.floor(pd.Timedelta(seconds=SECONDS[tf])).timestamp())
+                    self.assertEqual(period["closed_through"], expected)
+                    self.assertEqual(period["observed_at"], windows[tf].fetched_at)
+                    self.assertEqual(len(period["closed_candles"]), 5)
+                    self.assertEqual(period["closed_candles"][-1]["close_time"], expected)
+                    self.assertEqual(period["closed_candles"][-1]["close"], 180)
+                    self.assertEqual(period["trend"]["direction"], "up")
+                    self.assertIn("hist", period["momentum"]["macd"])
+                    self.assertGreater(period["relative_volume_20"], 1)
+                    self.assertEqual("preview" in period, tf == "1m")
+
+            # A drastic in-progress move can change the preview, never confirmed evidence.
+            windows["1m"][-1][2] = windows["1m"][-1][4] = 999
+            changed = self.client.get(CONTEXT_URL, params=query).json()["periods"]["1m"]
+            original = body["periods"]["1m"]
+            self.assertFalse(changed["preview"]["confirmed"])
+            self.assertEqual(changed["preview"]["open_time"], changed["closed_through"])
+            self.assertEqual(changed.pop("preview")["price"], 999)
+            self.assertEqual(original.pop("preview")["price"], 181)
+            self.assertEqual(changed, original)
+            lower.assert_not_called()
+
+    def test_market_context_limits_candles_and_rejects_missing_or_stale_data(self):
+        now = pd.Timestamp("2026-01-01T13:07:12Z")
+        windows = context_windows(now)
+        query = {"timeframe": "4h", "candles": 12}
+        with (
+            patch(
+                f"{SCOPE}.public_klines", side_effect=lambda _, **kw: windows[kw["timeframe"]]
+            ) as fetch,
+            patch(f"{SCOPE}.dt_now", return_value=now),
+        ):
+            response = self.client.get(CONTEXT_URL, params=query)
+            self.assertEqual(response.status_code, 200)
+            periods = response.json()["periods"]
+            self.assertEqual(tuple(periods), CONTEXT_PERIODS)
+            self.assertEqual(len(periods["4h"]["closed_candles"]), 12)
+            self.assertIn("preview", periods["4h"])
+            self.assertEqual(fetch.call_count, len(CONTEXT_PERIODS))
+            windows["1h"].fetched_at = int(now.floor("h").timestamp()) - 1
+            self.assertEqual(self.client.get(CONTEXT_URL, params=query).status_code, 503)
+            del windows["4h"][40]
+            self.assertEqual(self.client.get(CONTEXT_URL, params=query).status_code, 503)
+            self.assertEqual(self.client.get(CONTEXT_URL + "?timeframe=3d").status_code, 422)
+            self.assertEqual(self.client.get(CONTEXT_URL + "?candles=101").status_code, 422)
+            fetch.side_effect = ccxt.BadSymbol("test symbol")
+            self.assertEqual(self.client.get(CONTEXT_URL, params=query).status_code, 404)
+            fetch.side_effect = ccxt.RequestTimeout("test timeout")
+            self.assertEqual(self.client.get(CONTEXT_URL, params=query).status_code, 502)
 
     def test_short_summary_chart_and_native_markers_use_the_actual_trigger_on_all_intervals(self):
         config = {
@@ -313,6 +405,7 @@ class SwingApiTests(TestCase):
             self.assertEqual(client.get("/rule-backtest").status_code, 200)
             self.assertEqual(client.get("/swing-alerts").status_code, 200)
             self.assertEqual(client.get(URL).status_code, 401)
+            self.assertEqual(client.get(CONTEXT_URL).status_code, 401)
             get.assert_not_called()
             self.assertEqual(client.get(URL, auth=("test", "x")).status_code, 200)
             tokens = client.post("/api/v1/token/login", auth=("test", "x")).json()

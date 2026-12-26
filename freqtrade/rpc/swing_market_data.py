@@ -137,7 +137,7 @@ class PublicKlines:
         key = symbol, timeframe, limit
         step = SECONDS[timeframe]
         # Reuse long-period history for closed summaries, not delayed live candles.
-        ttl = 60.0 if closed_only and timeframe in {"1h", "4h", "1d"} else 15.0
+        ttl = 60.0 if closed_only and step >= 3600 else 15.0
         # A request already in flight for the previous candle is not a fresh-candle request.
         bucket = int(time()) // step
         generation = key, bucket
