@@ -129,6 +129,11 @@ class SwingApiTests(TestCase):
                     self.assertIn(period["volatility_squeeze"]["state"], {"compressed", "open"})
                     self.assertGreater(period["bottom_observation"]["bollinger_percent_b"], 0)
                     self.assertGreater(period["relative_volume_20"], 1)
+                    self.assertEqual(
+                        set(period["chan"]["hierarchy"]),
+                        {"segments", "segment_zones", "higher_zones", "signals", "audit"},
+                    )
+                    self.assertTrue(period["chan"]["hierarchy"]["audit"]["ok"])
                     self.assertEqual("preview" in period, tf == "1m")
 
             # A drastic in-progress move can change the preview, never confirmed evidence.
@@ -151,6 +156,15 @@ class SwingApiTests(TestCase):
             row = chart["technical_indicators"][-1]
             self.assertEqual(row["time"] + SECONDS["5m"], chart["closed_through"])
             self.assertEqual(row["adx"], body["periods"]["5m"]["trend_strength"]["adx14"])
+            self.assertEqual(chart["chan_hierarchy"], body["periods"]["5m"]["chan"]["hierarchy"])
+            self.assertEqual(
+                {
+                    c["id"]
+                    for c in chart["strategy"]["controls"]
+                    if c["id"] in {"segments", "segmentZones", "higherZones", "segmentPoints"}
+                },
+                {"segments", "segmentZones", "higherZones", "segmentPoints"},
+            )
 
     def test_market_context_limits_candles_and_rejects_missing_or_stale_data(self):
         now = pd.Timestamp("2026-01-01T13:07:12Z")
@@ -179,6 +193,44 @@ class SwingApiTests(TestCase):
             self.assertEqual(self.client.get(CONTEXT_URL, params=query).status_code, 404)
             fetch.side_effect = ccxt.RequestTimeout("test timeout")
             self.assertEqual(self.client.get(CONTEXT_URL, params=query).status_code, 502)
+
+    def test_extended_chan_history_preserves_recent_chart_and_ai_fields(self):
+        now = pd.Timestamp("2026-01-01T13:07:12Z")
+        step = pd.Timedelta("5m")
+        periods = 530
+        rows = [
+            [int(t.timestamp()) * 1000, 100, 103, 99, 101, 10]
+            for t in pd.date_range(end=now.floor(step), periods=periods, freq=step)
+        ]
+        observed = int(now.timestamp()) - 1
+
+        def read(symbol, limit=499, *, timeframe="4h", closed_only=False):
+            data = rows[-limit:] if timeframe == "5m" else context_windows(now)[timeframe]
+            return PublicWindow(data, observed)
+
+        query = {"timeframe": "5m", "structure": True}
+        with (
+            patch(f"{SCOPE}.public_klines", side_effect=read) as fetch,
+            patch(f"{SCOPE}.dt_now", return_value=now),
+            patch("freqtrade.rpc.chan_market._lower_bars", return_value={}),
+        ):
+            small = self.client.get(URL, params=query).json()
+            wide = self.client.get(URL, params={**query, "extended": True}).json()
+            self.assertEqual(len(wide["candles"]), periods - WARMUP)
+            self.assertEqual(wide["candles"][-len(small["candles"]) :], small["candles"])
+            for field in ("chan_price", "chan_signals", "macd", "macd_preview", "top_shorts"):
+                self.assertEqual(wide[field], small[field])
+            fetch.assert_called_with("ETHUSDT", limit=1500, timeframe="5m")
+            wide_ai = self.client.get(
+                CONTEXT_URL, params={"timeframe": "5m", "extended": True}
+            ).json()
+            self.assertEqual(wide_ai["periods"]["5m"]["chan"]["hierarchy"], wide["chan_hierarchy"])
+            self.assertEqual(
+                self.client.get(
+                    URL, params={**query, "short_only": True, "extended": True}
+                ).status_code,
+                422,
+            )
 
     def test_short_summary_chart_and_native_markers_use_the_actual_trigger_on_all_intervals(self):
         config = {

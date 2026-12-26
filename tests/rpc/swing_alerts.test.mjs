@@ -1045,6 +1045,36 @@ test('one action mapping covers entry, exit, limit status, precision and veto de
   assert.equal(orderPrice(1e-7,null),'0.0000001');
 });
 
+test('segment layers stay separate and signals are placed at the confirmation candle',()=>{
+  const point={id:'segment:3B',kind:'segment_signal',time:600,price:103,side:'long',label:'三买',
+    control:'segmentPoints',pivot_time:300,confirmed_at:900,confirm_price:103,invalidation_price:95,
+    reason:'pullback_outside_centre'};
+  const confirmation={id:'segment-confirm:1',kind:'segment_confirmation',time:630,price:104,
+    side:'short',label:'线段确认',control:'segmentConfirm',pivot_time:300,confirmed_at:930,confirm_price:104};
+  const overlay={renderer:'chan-structure',
+    markers:[{...point,id:'old',kind:'signal',control:'points'},point,confirmation],
+    lines:[{start_time:300,end_time:600,start_price:100,end_price:105,control:'segments'},
+      {start_time:300,end_time:600,start_price:95,end_price:99,control:'strokes'}],
+    zones:[{start_time:300,end_time:600,low:101,high:104,control:'segmentZones'},
+      {start_time:300,end_time:600,low:94,high:99,control:'zones'}]};
+  const {ctx,paths,boxes}=quantCanvas();
+  const draw=layers=>drawRegistryOverlay(ctx,overlay,t=>t/5,p=>200-p,
+    {width:250,height:200},layers,null,null,{seconds:300,digits:1,formatTime:String});
+  assert.deepEqual(draw({points:true,strokes:true,zones:true}),[]);
+  assert.equal(paths.length,0);
+  assert.equal(boxes.length,0);
+  const hits=draw({segmentPoints:true,segments:true,segmentZones:true});
+  assert.equal(hits[0].time,600);
+  assert.equal(hits[0].marker.id,point.id);
+  assert.match(hits[0].title,/三买.*极值 300.*收盘确认 900.*失效参考 95.0/);
+  assert.deepEqual(indexQuantMarkers(overlay,300).get(600),[point,confirmation]);
+  assert.equal(boxes.length,1);
+  const checks=draw({segments:true,confirm:true});
+  assert.equal(checks[0].style.shape,'diamond');
+  assert.match(checks[0].title,/线段确认.*极值 300.*收盘确认 930/);
+  assert.deepEqual(draw({confirm:true}),[]);
+});
+
 test('an unknown strategy draws unified B/S, textless veto, declared zones and selected levels',()=>{
   const q={id:'future_x',
     markers:[{id:'entry',trade_id:'a',time:300,price:100,side:'long',kind:'entry',label:'开多',control:'signals'},

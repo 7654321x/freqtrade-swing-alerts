@@ -17,7 +17,12 @@ from freqtrade.data.converter import ohlcv_to_dataframe
 from freqtrade.enums import CandleType, RunMode
 from freqtrade.rpc import swing_history
 from freqtrade.rpc.api_server.deps import get_config, get_rpc_optional
-from freqtrade.rpc.chan_market import chan_snapshot, live_macd_preview, structure_snapshot
+from freqtrade.rpc.chan_market import (
+    chan_snapshot,
+    hierarchy_snapshot,
+    live_macd_preview,
+    structure_snapshot,
+)
 from freqtrade.rpc.rpc import RPC
 from freqtrade.rpc.strategy_registry import REGISTRY, OverlayContext
 from freqtrade.rpc.swing_annotations import is_swing_market
@@ -43,6 +48,7 @@ ui = APIRouter(include_in_schema=False)
 router = APIRouter(tags=["Candle data"])
 DIRECTORY = Path(__file__).parent / "ui/swing-alerts"
 CHART = DIRECTORY.parent / "rule-backtest/lightweight-charts-5.2.0.mjs"
+EXTENDED_CHAN_LIMIT = 1500
 
 
 @ui.get("/swing-alerts")
@@ -144,8 +150,10 @@ def snapshot(
     quant: bool = False,
     strategy: str | None = None,
     cost_tier: CostTier = "mixed",
+    extended: bool = False,
 ) -> dict:
-    bars = validated_market_bars(symbol, rows, now, timeframe)
+    history = validated_market_bars(symbol, rows, now, timeframe)
+    bars = history.tail(499) if extended else history
     if isinstance(rows, PublicWindow):
         # Validate freshness against the actual clock first; a cache hit is not a new observation.
         now = min(now, pd.Timestamp(rows.fetched_at, unit="s", tz="UTC"))
@@ -201,7 +209,7 @@ def snapshot(
         "preview": preview,
         "macd_preview": live_macd_preview(bars, timeframe, now),
         "technical_indicators": market_indicator_rows(bars, interval, as_of=now),
-        "candles": chart_candles(bars),
+        "candles": chart_candles(history),
         "alerts": [
             {
                 "time": int(s.date.timestamp()),
@@ -218,6 +226,10 @@ def snapshot(
             if timeframe == "4h"
         ],
     }
+    if selected == "chan":
+        result["chan_hierarchy"] = hierarchy_snapshot(
+            history, timeframe, now, result["chan_price"], result.get("macd")
+        )
     result["strategy"] = REGISTRY.render(
         selected,
         OverlayContext(
@@ -329,6 +341,7 @@ def swing_alerts(
     quant: bool = False,
     strategy: str | None = None,
     cost_tier: CostTier = "mixed",
+    extended: bool = False,
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
@@ -344,6 +357,20 @@ def swing_alerts(
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     try:
+        if extended:
+            if short_only or quant or strategy not in (None, "chan"):
+                raise HTTPException(422, "长历史仅支持缠论结构看盘。")
+            rows = public_klines(symbol, limit=EXTENDED_CHAN_LIMIT, timeframe=timeframe)
+            return snapshot(
+                symbol,
+                rows,
+                pd.Timestamp(dt_now()),
+                timeframe,
+                structure=structure,
+                breaches=breaches,
+                strategy=strategy,
+                extended=True,
+            )
         return monitor_snapshot(
             symbol,
             rpc,
@@ -368,6 +395,7 @@ def swing_market_context(
     symbol: Annotated[str, Query(pattern=r"^[A-Z0-9]{1,20}USDT$")] = "ETHUSDT",
     timeframe: str = "15m",
     candles: Annotated[int, Query(ge=5, le=100)] = 5,
+    extended: bool = False,
 ):
     """Market evidence from Binance USD-M only, independent of any configured robot."""
     response.headers["Cache-Control"] = "no-store"
@@ -375,8 +403,9 @@ def swing_market_context(
         raise HTTPException(422, f"支持的周期为 {', '.join(SECONDS)}。")
     try:
         # Fetch shorter bars last to reduce the chance of crossing their close time.
+        options = {"limit": EXTENDED_CHAN_LIMIT} if extended else {}
         windows = {
-            tf: public_klines(symbol, timeframe=tf, closed_only=tf != timeframe)
+            tf: public_klines(symbol, timeframe=tf, closed_only=tf != timeframe, **options)
             for tf in reversed(SECONDS)
         }
         now = pd.Timestamp(dt_now()).floor("s")

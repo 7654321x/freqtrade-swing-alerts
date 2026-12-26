@@ -5,7 +5,7 @@ from math import isfinite
 import pandas as pd
 import talib
 
-from freqtrade.rpc.chan_market import chan_snapshot, live_macd_preview
+from freqtrade.rpc.chan_market import chan_snapshot, hierarchy_snapshot, live_macd_preview
 from freqtrade.strategy.chan_structure import SECONDS, chan_chart
 from freqtrade.strategy.market_indicators import market_indicator_rows
 from freqtrade.strategy.price_action import price_action_snapshot
@@ -39,7 +39,9 @@ def _trend(closed):
 def period_context(bars, timeframe, observed_at, *, include_preview, candle_count):
     interval = pd.Timedelta(seconds=SECONDS[timeframe])
     through = observed_at.floor(interval)
-    closed = bars.loc[bars.date < through].tail(500)
+    history = bars
+    bars = bars.tail(499)
+    closed = bars.loc[bars.date < through]
     chart = chan_chart(closed, timeframe, as_of=through, breaches=False)
     state = chan_snapshot(bars if include_preview else closed, timeframe, observed_at, chart=chart)
     geometry = state["chan_price"]
@@ -108,6 +110,7 @@ def period_context(bars, timeframe, observed_at, *, include_preview, candle_coun
             "key_levels": levels,
             "latest_fractal": (geometry["fractals"] or [None])[-1],
             "latest_signal": (state["chan_signals"] or [None])[-1],
+            "hierarchy": hierarchy_snapshot(history, timeframe, through, geometry, chart["macd"]),
         },
         "latest_top_short": shorts[-1] if shorts else None,
     }

@@ -484,7 +484,8 @@ export function chooseStrategy(catalog, search, stored) {
   return catalog.find(s => s.id === explicit) ?? catalog.find(s => s.id === stored) ?? catalog[0] ?? null;
 }
 export const strategyTimeframe = (entry, tf) => entry?.supported_timeframes.includes(tf) ? tf : entry?.default_timeframe ?? tf;
-export const layerVisible = (primitive, layers) => !primitive.control || layers[primitive.control] === true;
+export const layerVisible = (primitive, layers) => primitive.control==='segmentConfirm'
+  ? layers.segments===true&&layers.confirm===true : !primitive.control || layers[primitive.control]===true;
 export function strategySummary(drawer) {
   const s = drawer.summary ?? {};
   const percent = v => Number.isFinite(v) ? v.toFixed(2) + '%' : '—';
@@ -535,6 +536,15 @@ const validLimit = marker => marker.order_type === 'limit' && Number.isFinite(ma
 // One action mapping for every registry strategy. Original position direction,
 // reason, fill price and order fields remain unchanged in the ledger.
 export function quantMarkerStyle(marker, digits, tradeSide) {
+  if (marker.kind==='segment_signal') {
+    const buy=marker.side==='long';
+    return {text:marker.label,shape:buy?'arrowUp':'arrowDown',
+      position:buy?'belowBar':'aboveBar',color:buy?'#087e83':'#86447d',pending:false};
+  }
+  if (marker.kind==='segment_confirmation') {
+    return {text:'',shape:'diamond',position:marker.side==='long'?'belowBar':'aboveBar',
+      color:'#7852a0',pending:false};
+  }
   let action = marker.order_side;
   if (!['buy','sell'].includes(action)) {
     const side = marker.side ?? tradeSide;
@@ -551,6 +561,16 @@ export function quantMarkerStyle(marker, digits, tradeSide) {
     color:pending?(buy?'#70b7a5':'#eb929d'):(buy?'#00896b':'#d84258'),pending};
 }
 export function quantMarkerDetail(marker, digits, trade, formatTime) {
+  if (['segment_signal','segment_confirmation'].includes(marker.kind)) {
+    const notes={divergence_and_return:'背驰回中枢',holds_first_extreme:'回试守住第一类极值',
+      weaker_retest:'回试创新极值但力度减弱',pullback_outside_centre:'回试未回中枢'};
+    return [marker.kind==='segment_confirmation'?marker.label:'线段 '+marker.label,notes[marker.reason],
+      Number.isFinite(marker.pivot_time)&&formatTime&&'极值 '+formatTime(marker.pivot_time),
+      Number.isFinite(marker.confirmed_at)&&formatTime&&'收盘确认 '+formatTime(marker.confirmed_at),
+      Number.isFinite(marker.confirm_price)&&'确认价 '+orderPrice(marker.confirm_price,digits),
+      Number.isFinite(marker.invalidation_price)&&'失效参考 '+orderPrice(marker.invalidation_price,digits)]
+      .filter(Boolean).join(' · ');
+  }
   const parts = [];
   if (formatTime) parts.push(formatTime(marker.time));
   if (marker.label) parts.push(marker.label);
@@ -569,8 +589,9 @@ export function quantMarkerDetail(marker, digits, trade, formatTime) {
 }
 export function indexQuantMarkers(overlay, seconds) {
   const index=new Map();
-  if (!overlay || overlay.renderer==='chan-structure' || !Number.isFinite(seconds) || seconds<=0) return index;
+  if (!overlay || !Number.isFinite(seconds) || seconds<=0) return index;
   for (const marker of overlay.markers) {
+    if (overlay.renderer==='chan-structure' && !['segment_signal','segment_confirmation'].includes(marker.kind)) continue;
     if (!Number.isFinite(marker.time)) continue;
     const stamp=Math.floor(marker.time/seconds)*seconds;
     if (!index.has(stamp)) index.set(stamp,[]);
@@ -638,23 +659,23 @@ function markerGroups(markers, on, digits, trades, seconds) {
     if(!style || !Number.isFinite(marker.time)) continue;
     const time=Math.floor(marker.time/seconds)*seconds;
     const veto=style.shape==='cross';
-    const key=veto?time+':veto:'+style.position:[time,style.shape,style.text,style.pending].join(':');
+    const key=veto?time+':veto:'+style.position:[time,style.shape,style.position,style.text,style.pending].join(':');
     if(!groups.has(key)) groups.set(key,{time,style,markers:[]});
     groups.get(key).markers.push(marker);
   }
-  return [...groups.values()].sort((a,b)=>Number(a.style.shape==='cross')-Number(b.style.shape==='cross') ||
+  return [...groups.values()].sort((a,b)=>Number(!a.style.text)-Number(!b.style.text) ||
     Number(b.style.pending)-Number(a.style.pending) || a.time-b.time);
 }
 function markerBox(style, px, anchor, width, size, reserve) {
   const dir=style.position==='belowBar'?1:-1;
-  const cross=style.shape==='cross';
-  const gap=cross?12:25;
+  const iconOnly=style.shape==='cross'||style.shape==='diamond';
+  const gap=iconOnly?12:25;
   const textX=Math.max(width/2+3,Math.min(size.width-width/2-3,px));
   for(let lane=0;lane<Math.ceil(size.height/gap);lane++){
     const cy=anchor+dir*(7+lane*gap), ty=cy+dir*11;
     const box={
       left:Math.min(px-6,textX-width/2-2),right:Math.max(px+6,textX+width/2+2),
-      top:cross?cy-6:Math.min(cy-7,ty-7),bottom:cross?cy+6:Math.max(cy+7,ty+7)
+      top:iconOnly?cy-6:Math.min(cy-7,ty-7),bottom:iconOnly?cy+6:Math.max(cy+7,ty+7)
     };
     if(reserve(box)) return {x:px,y:cy,tx:textX,ty,box};
     if(dir===1 && box.bottom>=size.height || dir===-1 && box.top<=0) break;
@@ -669,6 +690,8 @@ function paintArrow(ctx, style, slot) {
   ctx.beginPath();
   if(style.shape==='cross'){
     ctx.moveTo(x-r,y-r);ctx.lineTo(x+r,y+r);ctx.moveTo(x+r,y-r);ctx.lineTo(x-r,y+r);ctx.stroke();
+  }else if(style.shape==='diamond'){
+    ctx.moveTo(x,y-r);ctx.lineTo(x+r,y);ctx.lineTo(x,y+r);ctx.lineTo(x-r,y);ctx.closePath();ctx.fill();
   }else{
     const dir=style.shape==='arrowUp'?-1:1;
     ctx.moveTo(x,y+dir*5);ctx.lineTo(x-r,y-dir*1);ctx.lineTo(x-1.5,y-dir*1);
@@ -684,8 +707,11 @@ function paintArrow(ctx, style, slot) {
 // B/S visual placement never modifies the semantic marker data or orders.
 export function drawRegistryOverlay(ctx, overlay, x, y, size, layers, selectedId, selectedMarker,
                                     {barsByTime=new Map(),seconds=1,digits=null,formatTime}={}) {
-  if (!overlay || overlay.renderer === 'chan-structure') return [];
-  const hits=[], on=item=>layerVisible(item,layers), reserve=markerRoom(size);
+  if (!overlay) return [];
+  const segControls=['segments','segmentZones','higherZones','segmentPoints','segmentConfirm'];
+  const hits=[], reserve=markerRoom(size);
+  const on=item=>layerVisible(item,layers) &&
+    (overlay.renderer!=='chan-structure'||segControls.includes(item.control));
   const trades=new Map((overlay.drawer?.trades??[]).map(t=>[t.id,t]));
   const clipped=(a,b,c,d)=>[a,b,c,d].every(Number.isFinite)&&Math.max(a,b)>=0&&Math.min(a,b)<=size.width;
   ctx.save();
@@ -702,6 +728,7 @@ export function drawRegistryOverlay(ctx, overlay, x, y, size, layers, selectedId
     const a=x(line.start_time),b=x(line.end_time),c=y(line.start_price),d=y(line.end_price);
     if(!clipped(a,b,c,d))continue;
     ctx.strokeStyle=line.color??'#557b9d';
+    ctx.lineWidth=line.control==='segments'?2:1;
     ctx.setLineDash(line.dash?[4,3]:[]);
     ctx.beginPath();ctx.moveTo(a,c);ctx.lineTo(b,d);ctx.stroke();ctx.setLineDash([]);
     if(line.label){
@@ -736,7 +763,7 @@ export function drawRegistryOverlay(ctx, overlay, x, y, size, layers, selectedId
     }
     // At extreme zoom, collapse only nearby same-action glyphs. All raw events
     // still remain in the candle readout, and grouped hits retain every reason.
-    const sameStyle=h=>h.style.shape===style.shape&&h.style.pending===style.pending;
+    const sameStyle=h=>h.style.shape===style.shape&&h.style.position===style.position&&h.style.pending===style.pending;
     const near=hits.find(h=>h.time===time&&sameStyle(h)) ??
       hits.find(h=>sameStyle(h)&&Math.abs(h.x-px)<=12);
     if(near)near.markers.push(...markers);

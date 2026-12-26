@@ -9,9 +9,10 @@ import pandas as pd
 
 from freqtrade.rpc.swing_market_data import public_page
 from freqtrade.strategy.chan_focus import select_focus_signals
+from freqtrade.strategy.chan_hierarchy import chan_hierarchy
 from freqtrade.strategy.chan_momentum import MACD_SIGNAL, MACD_SLOW, macd_lines
 from freqtrade.strategy.chan_nesting import nested_early_signals, parent_timeline
-from freqtrade.strategy.chan_price import detect_early_warning
+from freqtrade.strategy.chan_price import detect_early_warning, price_structure
 from freqtrade.strategy.chan_signals import chan_analysis
 from freqtrade.strategy.chan_structure import LOWER, SECONDS, chan_chart, chan_macd
 from freqtrade.strategy.price_action import WARMUP
@@ -188,3 +189,16 @@ def structure_snapshot(
         "lower_timeframe": LOWER[timeframe],
         "lower_missing": len(closed) - len(means),
     }
+
+
+def hierarchy_snapshot(bars, timeframe, as_of, geometry, macd):
+    """Extend only the segment study when the caller supplies the longer public window."""
+    interval = pd.Timedelta(seconds=SECONDS[timeframe])
+    closed = bars.loc[bars.date + interval <= as_of]
+    if len(closed) > 498:
+        visible = closed.iloc[WARMUP:].loc[lambda x: x.volume.gt(0)]
+        geometry = price_structure(visible, interval=interval, as_of=as_of)
+        macd = None
+    if macd is None:
+        macd = chan_macd(closed, timeframe, as_of)
+    return chan_hierarchy(geometry["strokes"], closed, interval, as_of, macd)

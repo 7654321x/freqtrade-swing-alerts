@@ -200,6 +200,10 @@ BASE_CONTROLS = [_control("trades", "开平仓"), _control("tradeLevels", "止�
         _control("power", "笔力度", False),
         _control("confirm", "确认", group="more"),
         _control("all", "全部信号", False, group="more"),
+        _control("segments", "线段", False, group="more"),
+        _control("segmentZones", "线段中枢", False, group="more"),
+        _control("higherZones", "高一级中枢", False, group="more"),
+        _control("segmentPoints", "线段买卖点", False, group="more"),
     ],
     renderer="chan-structure",
 )
@@ -279,6 +283,93 @@ def chan(ctx):
         )
         for z in geometry["zones"]
     ]
+    hierarchy = source.get("chan_hierarchy", {})
+    seconds = source.get("seconds", 0)
+    lines.extend(
+        dict(
+            id=f"segment:{item['start']}:{item['end']}",
+            start_time=item["start"],
+            end_time=item["end"],
+            start_price=item["from_price"],
+            end_price=item["to_price"],
+            dash=item["confirmed_at"] is None,
+            color="#7852a0",
+            confirmed_at=item["confirmed_at"],
+            control="segments",
+        )
+        for item in hierarchy.get("segments", [])
+    )
+    markers.extend(
+        dict(
+            id=f"segment-confirm:{item['start']}:{item['end']}",
+            kind="segment_confirmation",
+            time=item["confirmed_at"] - seconds,
+            price=item.get("confirm_price") or item["to_price"],
+            side="short" if item["direction"] == "up" else "long",
+            label="线段确认",
+            control="segmentConfirm",
+            confirmed_at=item["confirmed_at"],
+            pivot_time=item["end"],
+            confirm_price=item.get("confirm_price"),
+        )
+        for item in hierarchy.get("segments", [])
+        if item["confirmed_at"] is not None
+    )
+    for key, control, color in (
+        ("segment_zones", "segmentZones", "rgba(133, 94, 170, .14)"),
+        ("higher_zones", "higherZones", "rgba(202, 113, 31, .17)"),
+    ):
+        for zone in hierarchy.get(key, []):
+            label = (
+                ("扩展" if zone["kind"] == "expansion" else "升级") + f" · {zone['level']}级中枢"
+                if key == "higher_zones"
+                else None
+            )
+            zones.append(
+                dict(
+                    id=f"{key}:{zone['start']}:{zone['confirmed_at']}:{zone.get('level', 1)}",
+                    start_time=zone["start"],
+                    end_time=zone["end"],
+                    low=zone["zd"],
+                    high=zone["zg"],
+                    color=color,
+                    label=label,
+                    control=control,
+                )
+            )
+    # Plot at the actual decision bar; the structural extreme remains in event details.
+    markers.extend(
+        dict(
+            id=f"segment:{point['kind']}:{point['pivot_time']}:{point['confirmed_at']}",
+            kind="segment_signal",
+            control="segmentPoints",
+            time=point["confirmed_at"] - seconds,
+            price=point["confirm_price"]
+            if point["confirm_price"] is not None
+            else point["extreme"],
+            label={
+                "1B": "一买",
+                "2B": "二买",
+                "3B": "三买",
+                "1S": "一卖",
+                "2S": "二卖",
+                "3S": "三卖",
+            }[point["kind"]],
+            **{
+                key: point[key]
+                for key in (
+                    "side",
+                    "pivot_time",
+                    "extreme",
+                    "confirmed_at",
+                    "confirm_price",
+                    "invalidation_price",
+                    "reason",
+                )
+            },
+        )
+        for point in hierarchy.get("signals", [])
+    )
     return dict(markers=markers, lines=lines, zones=zones)
 
 

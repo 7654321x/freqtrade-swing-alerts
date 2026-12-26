@@ -8,12 +8,13 @@ import {
   shortSummary, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, pivotKey, warningOutcome,
   indicatorPreferences, indicatorKeys, studyKeys, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
-} from './signals.js?v=market-indicators';
+} from './signals.js?v=chan-hierarchy';
 import { computeIndicator, publishedIndicator } from './indicators.js?v=market-indicators';
 import { localLogin } from './session.js';
 
 const byId = id => document.getElementById(id);
 const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+const extendedChan = new URLSearchParams(location.search).get('extended') === 'true';
 const defaultSymbols = ['ETHUSDT', 'BTCUSDT', 'SOLUSDT', 'BNBUSDT', 'SKHYNIXUSDT', 'MUUSDT', 'SNDKUSDT', 'NVDAUSDT', 'ANTUSDT'];
 let activeSymbol = defaultSymbols[0];
 byId('history-open').onclick=()=>{
@@ -512,7 +513,7 @@ function readout() {
   ];
   if (preferences.vol) pieces.push('量 '+volume.format(bar.volume));
   const events = hover != null ? eventsAt(bar.time) : [];
-  if (events.length) pieces.push(events.length+' 个量化事件 · 悬浮详情 / 点击查看');
+  if (events.length) pieces.push(events.length+(reviewing()?' 个量化事件':' 个线段事件')+' · 点击查看');
   const groups=[];
   for (const [type,defs] of Object.entries(mainDefs)) {
     if (!preferences[type]) continue;
@@ -712,10 +713,19 @@ function reportState(fresh = false, reset = false) {
 function updateSummary(alerts) {
   if (!data) return;
   const geom = data.chan_price;
+  const hierarchy = data.chan_hierarchy;
   setText(byId('chan-count'), geom ?
       geom.fractals.length + ' 个分型 · ' + geom.strokes.length + ' 笔 · ' + geom.zones.length + ' 个笔中枢' :
       '请重启本地看板以加载缠论数据');
-  setText(byId('chan-note'), !geom ? '' : chanLayers.all ? '全部分型' : '精选 A 级买卖点');
+  let summary = !geom ? '' : chanLayers.all ? '全部分型' : '精选 A 级买卖点';
+  if (hierarchy && ['segments','segmentZones','higherZones','segmentPoints'].some(key=>chanLayers[key])) {
+    const confirmed = hierarchy.segments.filter(s=>s.confirmed_at!=null);
+    const last = confirmed.at(-1);
+    summary = [confirmed.length+' 条已确认线段',hierarchy.segment_zones.length+' 个线段中枢',
+      hierarchy.higher_zones.length+' 个高一级中枢',hierarchy.audit.ok?'自检通过':'结构自检有异常',
+      last&&'最近线段 '+stamp(last.confirmed_at)+' 收盘确认'].filter(Boolean).join(' · ');
+  }
+  setText(byId('chan-note'), summary);
   if (!preferences.markers) {
     byId('stats').hidden = byId('quality').hidden = true;
     setText(byId('closed'), stamp(data.closed_through) + ' 收盘 · 预警已关');
@@ -1162,6 +1172,7 @@ async function getData(signal, tf = timeframe, shortOnly = false) {
   const query = new URLSearchParams({ symbol: activeSymbol, timeframe: tf, breaches: 'false' });
   query.set('structure', 'true');
   if (!shortOnly) query.set('strategy', strategy);
+  if (!shortOnly && strategy==='chan' && extendedChan) query.set('extended','true');
   if (shortOnly) query.set('short_only', 'true');
   const response=await authenticatedGet('/api/v1/swing-alerts?' + query, signal, shortOnly);
   const result = await response.json();
@@ -1321,6 +1332,9 @@ function adoptStrategy(entry, persist=false) {
     lightNotice(entry.name+' · 已切换至 '+next);
   } else lightNotice('');
   chanLayers=layerPreferences.get(strategy) ?? {};
+  if (extendedChan && strategy==='chan' && !layerPreferences.has(strategy)) {
+    Object.assign(chanLayers,{segments:true,segmentZones:true,higherZones:true,segmentPoints:true});
+  }
   layerPreferences.set(strategy,chanLayers);
   renderStrategyControls(entry.controls ?? []);
   if (persist) persistStrategy(strategy);
