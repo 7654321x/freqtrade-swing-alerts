@@ -31,6 +31,7 @@ from freqtrade.rpc.swing_market_data import (
 )
 from freqtrade.rpc.swing_research import research_snapshot
 from freqtrade.strategy.chan_structure import SECONDS
+from freqtrade.strategy.market_indicators import market_indicator_rows
 from freqtrade.strategy.price_action import BAR, WARMUP, price_action_snapshot
 from freqtrade.strategy.swing_5m_core import CostTier
 from freqtrade.strategy.swing_entries import top_short_events
@@ -199,6 +200,7 @@ def snapshot(
         "research": research_snapshot(symbol, timeframe, bars, shorts, base["as_of"]),
         "preview": preview,
         "macd_preview": live_macd_preview(bars, timeframe, now),
+        "technical_indicators": market_indicator_rows(bars, interval, as_of=now),
         "candles": chart_candles(bars),
         "alerts": [
             {

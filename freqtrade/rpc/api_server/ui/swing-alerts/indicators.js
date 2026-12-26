@@ -161,6 +161,12 @@ export function computeIndicator(type, bars, seconds) {
 export function publishedIndicator(type, result) {
   let source, keys, offset = 1;
   switch (type) {
+    case 'adx':
+    case 'squeeze':
+    case 'bottom':
+      return new Map((result.technical_indicators ?? [])
+        .filter(row => Number.isFinite(row.time) && row.time < result.closed_through)
+        .map(row => [row.time, row]));
     case 'macd': source = result.macd; keys = ['dif', 'dea', 'hist']; break;
     case 'kdj': source = result.oscillators; keys = ['k', 'd', 'j']; break;
     case 'rsi': source = result.oscillators; keys = ['rsi']; offset = 4; break;

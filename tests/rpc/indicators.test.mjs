@@ -14,6 +14,20 @@ const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8,
 const mean = v => v.reduce((a, b) => a + b, 0) / v.length;
 const at = (map, rows, i) => map.get(rows[i].time);
 
+test('the new published studies share confirmed timestamps and reject a forming candle', () => {
+  const result = {
+    closed_through: 600,
+    technical_indicators: [
+      {time: 300, adx: 26, squeeze_state: 'compressed', bollinger_percent_b: -0.2},
+      {time: 600, adx: 82, squeeze_state: 'released', bollinger_percent_b: 0.4},
+    ],
+  };
+  for (const study of ['adx', 'squeeze', 'bottom']) {
+    assert.deepEqual([...publishedIndicator(study, result)], [[300, result.technical_indicators[0]]]);
+    assert.equal(publishedIndicator(study, {closed_through: 600}).size, 0);
+  }
+});
+
 test('indicator MA5/20/60/200 exactly waits for each period and uses trailing closes', () => {
   const rows = bars(points(300));
   const data = computeIndicator('ma', rows, 300);

@@ -125,6 +125,9 @@ class SwingApiTests(TestCase):
                     self.assertEqual(period["closed_candles"][-1]["close"], 180)
                     self.assertEqual(period["trend"]["direction"], "up")
                     self.assertIn("hist", period["momentum"]["macd"])
+                    self.assertGreater(period["trend_strength"]["adx14"], 25)
+                    self.assertIn(period["volatility_squeeze"]["state"], {"compressed", "open"})
+                    self.assertGreater(period["bottom_observation"]["bollinger_percent_b"], 0)
                     self.assertGreater(period["relative_volume_20"], 1)
                     self.assertEqual("preview" in period, tf == "1m")
 
@@ -138,6 +141,16 @@ class SwingApiTests(TestCase):
             self.assertEqual(original.pop("preview")["price"], 181)
             self.assertEqual(changed, original)
             lower.assert_not_called()
+            # The watchboard server publishes the same confirmed readings for its periods.
+            chart_query = {"symbol": "BTCUSDT", "timeframe": "5m", "structure": True}
+            with (
+                patch(f"{SCOPE}.public_klines", return_value=windows["5m"]),
+                patch("freqtrade.rpc.chan_market._lower_bars", return_value={}),
+            ):
+                chart = self.client.get(URL, params=chart_query).json()
+            row = chart["technical_indicators"][-1]
+            self.assertEqual(row["time"] + SECONDS["5m"], chart["closed_through"])
+            self.assertEqual(row["adx"], body["periods"]["5m"]["trend_strength"]["adx14"])
 
     def test_market_context_limits_candles_and_rejects_missing_or_stale_data(self):
         now = pd.Timestamp("2026-01-01T13:07:12Z")

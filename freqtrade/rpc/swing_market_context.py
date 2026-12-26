@@ -7,6 +7,7 @@ import talib
 
 from freqtrade.rpc.chan_market import chan_snapshot, live_macd_preview
 from freqtrade.strategy.chan_structure import SECONDS, chan_chart
+from freqtrade.strategy.market_indicators import market_indicator_rows
 from freqtrade.strategy.price_action import price_action_snapshot
 from freqtrade.strategy.swing_entries import top_short_events
 from freqtrade.strategy.swing_factors import closed_atr_series
@@ -63,7 +64,11 @@ def period_context(bars, timeframe, observed_at, *, include_preview, candle_coun
     oscillators = chart["oscillators"]
     reading = oscillators[-1][1:5] if oscillators and oscillators[-1][0] == last_open else None
     atr = float(closed_atr_series(closed, interval).iat[-1])
-    volumes = closed.volume.tail(21)
+    technical_rows = market_indicator_rows(closed, interval, as_of=through)
+    technical = (
+        technical_rows[-1] if technical_rows and technical_rows[-1]["time"] == last_open else {}
+    )
+    macd_change = last_macd["hist"] - prior_macd[2] if last_macd and prior_macd else None
     alerts, _ = price_action_snapshot(closed, as_of=through, interval=interval)
     shorts = top_short_events(closed, alerts, as_of=through, interval=interval, latest_only=True)
     result = {
@@ -73,16 +78,30 @@ def period_context(bars, timeframe, observed_at, *, include_preview, candle_coun
         "trend": _trend(closed),
         "momentum": {
             "macd": last_macd,
-            "macd_hist_change": last_macd["hist"] - prior_macd[2]
-            if last_macd and prior_macd
-            else None,
+            "macd_hist_change": macd_change,
             "rsi": reading[3] if reading else None,
             "kdj": dict(zip(("k", "d", "j"), reading[:3], strict=True)) if reading else None,
         },
         "atr14": atr if isfinite(atr) else None,
-        "relative_volume_20": float(volumes.iat[-1] / volumes.iloc[:-1].mean())
-        if len(volumes) == 21 and volumes.gt(0).all()
-        else None,
+        "relative_volume_20": technical.get("relative_volume_20"),
+        "trend_strength": {
+            "adx14": technical.get("adx"),
+            "plus_di14": technical.get("plus_di"),
+            "minus_di14": technical.get("minus_di"),
+        },
+        "volatility_squeeze": {
+            "state": technical.get("squeeze_state"),
+            "momentum": technical.get("squeeze_momentum"),
+        },
+        "bottom_observation": {
+            "bollinger_percent_b": technical.get("bollinger_percent_b"),
+            "lower_band_state": technical.get("lower_band_state"),
+            "selloff_volume_spike": technical.get("selloff_volume_spike"),
+            "rsi_oversold": reading[3] < 30 if reading and reading[3] is not None else None,
+            "negative_macd_hist_recovering": last_macd["hist"] < 0 and macd_change > 0
+            if macd_change is not None
+            else None,
+        },
         "chan": {
             "position": state["chan_position"],
             "zone": zone,

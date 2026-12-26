@@ -458,7 +458,7 @@ export function bollFromQuery(search, stored) {
 // One persisted indicator preference; old combined BOLL settings migrate to both
 // independent switches without changing the user's previous visible state.
 export const indicatorKeys = ['ma','ema','boll','vwap','vol','markers'];
-export const studyKeys = ['macd','kdj','rsi','atr','obv','off'];
+export const studyKeys = ['macd','kdj','rsi','atr','obv','adx','squeeze','bottom','off'];
 export function indicatorPreferences(raw, legacy, search='') {
   const previous = legacy !== '0';
   const defaults = {ma:false,ema:false,boll:previous,vwap:false,vol:true,markers:previous,pane:'kdj',liveAlerts:true};

@@ -8,8 +8,8 @@ import {
   shortSummary, summarize, tone, views, visibleWindow,
   factorText, regimeBreakdown, researchRow, bollingerStudy, freshBandRisks, pivotKey, warningOutcome,
   indicatorPreferences, indicatorKeys, studyKeys, sidebarCollapsed, watchSymbol, savedWatchlist, quoteText,
-} from './signals.js?v=archive-126';
-import { computeIndicator, publishedIndicator } from './indicators.js?v=macd-preview-127';
+} from './signals.js?v=market-indicators';
+import { computeIndicator, publishedIndicator } from './indicators.js?v=market-indicators';
 import { localLogin } from './session.js';
 
 const byId = id => document.getElementById(id);
@@ -207,14 +207,19 @@ let studies = [];
 let readings = new Map();
 // Published studies retain the exact closed-candle values included with the existing
 // response. New studies are pure functions of the loaded bars; no second request.
-const publishedStudies = new Set(['macd','kdj','rsi']);
+const publishedStudies = new Set(['macd','kdj','rsi','adx','squeeze','bottom']);
 const layouts = {
   kdj:{series:[['k','K','#1569b0'],['d','D','#b65c08'],['j','J','#8547ba']],levels:[20,80]},
   rsi:{series:[['rsi','RSI','#007c66']],levels:[30,50,70]},
   macd:{series:[['hist','柱',null],['dif','DIF','#1569b0'],['dea','DEA','#c2610d']],levels:[0]},
   atr:{series:[['atr','ATR14','#b16b21']],levels:[]},
   obv:{series:[['obv','OBV','#1569b0'],['obvMa20','OBV-MA20','#b65c08']],levels:[]},
+  adx:{series:[['adx','ADX14','#754ba1'],['plus_di','+DI','#007c66'],['minus_di','−DI','#be405b']],levels:[20,25]},
+  squeeze:{series:[['squeeze_momentum','动量',null]],levels:[0]},
+  bottom:{series:[['bollinger_percent_b','布林 %B','#1569b0']],levels:[0,1]},
 };
+const squeezeLabels = {compressed:'收缩中',released:'刚解除收缩',open:'未收缩'};
+const bandLabels = {below:'收盘低于下轨',reclaimed:'收盘收回下轨',above_or_at:'收盘在下轨及以上'};
 let selected;
 let currentRequest;
 let access;
@@ -526,13 +531,18 @@ function readout() {
     const time=published&&activePane!=='macd'?Math.min(bar.time,data.closed_through-data.seconds):bar.time;
     const values=indicatorCache.get(activePane)?.get(time);
     const format=v=>activePane==='macd'?v.toFixed(4):
-      ['kdj','rsi'].includes(activePane)?v.toFixed(1):chartValue(v);
+      ['kdj','rsi','adx'].includes(activePane)?v.toFixed(1):
+      activePane==='bottom'?v.toFixed(2):chartValue(v);
     labels=layouts[activePane].series.filter(([key])=>Number.isFinite(values?.[key])).map(([key,label,color])=>({
       text:label+' '+format(values[key]),color:color??macdColor(values[key]),
     }));
     if (!labels.length) note=macdPreview?'MACD 当前K线预览不可用 · 未收盘':'连续数据不足 · '+activePane.toUpperCase();
     else {
       if (activePane==='macd') labels.unshift({text:'12 / 26 / 9',color:null});
+      const context=activePane==='squeeze'?squeezeLabels[values.squeeze_state]:
+        activePane==='bottom'?bandLabels[values.lower_band_state]:null;
+      if (context) labels.push({text:context,color:null});
+      if (activePane==='bottom' && values.selloff_volume_spike) labels.push({text:'放量下跌',color:null});
       labels.push({text:macdPreview?seenFormatter.format(data.as_of*1000)+' · 未收盘 · 实时预览':
         published?stamp(time+data.seconds)+' 收盘':
         stamp(time)+(open?' 未收盘 · 实时':' 开盘'),color:null});
@@ -568,7 +578,9 @@ function renderStudy(replace=true) {
     if (next!=='off') {
       const {series:defs,levels}=layouts[next];
       studies=defs.map(([key,label,color])=>{
-        const histogram=macd&&key==='hist', precision=macd?4:next==='obv'?2:next==='atr'?4:1;
+        const histogram=key==='hist'||key==='squeeze_momentum';
+        const precision=next==='squeeze'?Math.max(4,orderDigits??0):
+          macd||next==='atr'?4:['bottom','obv'].includes(next)?2:1;
         const options={priceLineVisible:false,lastValueVisible:false,
           priceFormat:next==='obv'?{type:'volume'}:{type:'price',precision,minMove:10**(-precision)}};
         const series=histogram?chart.addSeries(HistogramSeries,{...options,base:0},1):
