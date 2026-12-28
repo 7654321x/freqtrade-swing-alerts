@@ -11,6 +11,7 @@ from freqtrade.strategy.trend_pullback import (
     PullbackParams,
     pullback_signals,
     replay_pullback,
+    replay_pullback_limit,
     resample_complete,
 )
 from user_data.strategies.TrendPullback4hPaper import TrendPullback4hPaper
@@ -137,3 +138,84 @@ class PullbackTests(TestCase):
         out = resample_complete(bars, "1h", "4h")
         self.assertEqual(len(out), 1)
         self.assertEqual(out["date"].iloc[0], pd.Timestamp("2024-01-01 04:00:00", tz="UTC"))
+
+    def test_limit_requires_strict_trade_through_and_charges_mixed_costs(self):
+        idx = pd.date_range("2024-01-01", periods=5, freq="h", tz="UTC")
+        empty = pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
+        # Touch-only (low == prev_close == 100.0) must expire unfilled.
+        touch_sig = pd.DataFrame(
+            {
+                "date": idx,
+                "open": [100.0, 100.5, 100.5, 100.5, 100.5],
+                "high": [100.5, 102.0, 106.0, 102.0, 102.0],
+                "low": [99.5, 100.0, 100.0, 100.0, 100.0],
+                "close": [100.0, 101.0, 105.5, 101.0, 101.0],
+                "volume": [10.0] * 5,
+                "atr_fast": [1.0] * 5,
+                "enter_long": [True, False, False, False, False],
+                "enter_short": [False] * 5,
+            }
+        )
+        unfilled = replay_pullback_limit(
+            {"BTC": (touch_sig, empty, empty)},
+            "1h",
+            int(idx[0].timestamp()),
+            int((idx[-1] + pd.Timedelta(hours=1)).timestamp()),
+            "mixed",
+            params=PullbackParams(stop_pct=0.015, tp_pct=0.048, exit_mode="fixed"),
+        )
+        self.assertEqual(unfilled["limit_filled"], 0)
+        self.assertEqual(unfilled["limit_expired"], 1)
+
+        # Strict trade-through fills entry at 100.0 and TP at 104.8 (bar 2 high=106 > 104.8).
+        fill_sig = touch_sig.copy()
+        fill_sig.loc[1, "low"] = 99.9
+        filled = replay_pullback_limit(
+            {"BTC": (fill_sig, empty, empty)},
+            "1h",
+            int(idx[0].timestamp()),
+            int((idx[-1] + pd.Timedelta(hours=1)).timestamp()),
+            "mixed",
+            params=PullbackParams(stop_pct=0.015, tp_pct=0.048, exit_mode="fixed"),
+        )
+        self.assertEqual(filled["limit_filled"], 1)
+        trade = filled["trades"][0]
+        self.assertEqual(trade["exit_reason"], "target")
+        # Mixed passive entry/TP uses 0.02% fee and 0.03% slip on both legs.
+        expected_fee = (150.0 + 150.0 * 1.048) * 0.0002
+        expected_slip = (150.0 + 150.0 * 1.048) * 0.0003
+        self.assertAlmostEqual(trade["fees"], expected_fee, places=8)
+        self.assertAlmostEqual(trade["slippage"], expected_slip, places=8)
+        self.assertAlmostEqual(float(filled["equity"].iloc[-1]), 1000.0 + trade["net"], places=8)
+
+    def test_limit_stop_beats_target_and_uses_taker_exit_fee(self):
+        idx = pd.date_range("2024-01-01", periods=4, freq="h", tz="UTC")
+        empty = pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
+        sig = pd.DataFrame(
+            {
+                "date": idx,
+                "open": [100.0, 100.0, 100.0, 100.0],
+                "high": [100.5, 110.0, 100.0, 100.0],
+                "low": [99.5, 95.0, 100.0, 100.0],
+                "close": [100.0] * 4,
+                "volume": [10.0] * 4,
+                "atr_fast": [1.0] * 4,
+                "enter_long": [True, False, False, False],
+                "enter_short": [False] * 4,
+            }
+        )
+        run = replay_pullback_limit(
+            {"BTC": (sig, empty, empty)},
+            "1h",
+            int(idx[0].timestamp()),
+            int((idx[-1] + pd.Timedelta(hours=1)).timestamp()),
+            "mixed",
+            params=PullbackParams(stop_pct=0.015, tp_pct=0.048, exit_mode="fixed"),
+        )
+        trade = run["trades"][0]
+        self.assertEqual(trade["exit_reason"], "stop")
+        # Passive entry (0.02% / 0.03%) + market stop (0.05% / 0.06%).
+        expected_fee = 150.0 * 0.0002 + (150.0 * 0.985) * 0.0005
+        expected_slip = 150.0 * 0.0003 + (150.0 * 0.985) * 0.0006
+        self.assertAlmostEqual(trade["fees"], expected_fee, places=8)
+        self.assertAlmostEqual(trade["slippage"], expected_slip, places=8)

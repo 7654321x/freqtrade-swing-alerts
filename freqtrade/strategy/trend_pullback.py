@@ -491,3 +491,288 @@ def replay_pullback(
         "skipped": dict(skipped),
         "ex_top3_net": float(sum(nets[3:])) if len(nets) > 3 else 0.0,
     }
+
+
+def replay_pullback_limit(
+    prepared: dict[str, tuple[pd.DataFrame, pd.Series, pd.Series]],
+    timeframe: str,
+    start_epoch: int,
+    end_epoch: int,
+    cost_tier: str = "mixed",
+    *,
+    params: PullbackParams = DEFAULT_PULLBACK,
+    wallet: float = 1000.0,
+    notional: float = 150.0,
+    max_open: int = 2,
+    max_same_side: int = 2,
+    limit_ttl_bars: int = 1,
+) -> dict:
+    """Conservative passive-limit replay: strict trade-through entry and TP, market stops.
+
+    - Entry posts at `min(open_i, prev_close)` for longs (`max` for shorts) for up to
+      `limit_ttl_bars` candles without chasing. A fill requires strict trade-through
+      (`low < limit` for longs, `high > limit` for shorts). Untouched orders expire.
+    - Under `mixed`, entry and fixed TP pay `entry_fee/entry_slip` and `tp_fee/tp_slip`;
+      stops, gap stops, time limits and terminal liquidation pay `market_fee/market_slip`.
+    - Inside the fill candle, only adverse stop-loss may trigger; TP requires `bars_held > 1`.
+    - Returns `limit_signals`, `limit_filled`, `limit_expired` and `fill_rate` so selection
+      bias from unfilled signals is always visible alongside return metrics.
+    """
+    if cost_tier not in COST_PROFILES:
+        raise ValueError(f"Unsupported cost tier: {cost_tier}")
+    if type(limit_ttl_bars) is not int or limit_ttl_bars < 1:
+        raise ValueError("limit_ttl_bars must be a positive integer")
+    step_s = SECONDS[timeframe]
+    cost = COST_PROFILES[cost_tier]
+    start_ts = pd.Timestamp(int(start_epoch), unit="s", tz="UTC")
+    end_ts = pd.Timestamp(int(end_epoch), unit="s", tz="UTC")
+    if end_ts <= start_ts:
+        raise ValueError("end_epoch must be greater than start_epoch")
+
+    grid = pd.date_range(
+        start_ts, end_ts - pd.Timedelta(seconds=step_s), freq=pd.Timedelta(seconds=step_s)
+    )
+    n = len(grid)
+    pairs = sorted(prepared)
+    data = {}
+    for pair in pairs:
+        sig, rates, marks = prepared[pair]
+        indexed = sig.set_index("date").reindex(grid)
+        open_c, intra_c = _aligned_funding_arrays(grid, rates, marks, step_s)
+        data[pair] = (
+            indexed["open"].to_numpy(dtype=float),
+            indexed["high"].to_numpy(dtype=float),
+            indexed["low"].to_numpy(dtype=float),
+            indexed["close"].to_numpy(dtype=float),
+            indexed["volume"].to_numpy(dtype=float),
+            indexed["atr_fast"].to_numpy(dtype=float),
+            indexed["enter_long"].fillna(False).to_numpy(dtype=bool),
+            indexed["enter_short"].fillna(False).to_numpy(dtype=bool),
+            open_c,
+            intra_c,
+        )
+
+    cash = float(wallet)
+    positions: dict[str, _OpenPos] = {}
+    # pending[pair] = (side, limit_price, expires_after_index)
+    pending: dict[str, tuple[int, float, int]] = {}
+    trades: list[dict] = []
+    skipped: Counter = Counter()
+    stats = Counter()
+    navs = np.empty(n + 1, dtype=float)
+    navs[0] = cash
+
+    def close_pos(pair: str, price: float, ts: int, reason: str, passive_exit: bool):
+        nonlocal cash
+        pos = positions.pop(pair)
+        gross = pos.side * pos.qty * (price - pos.entry_price)
+        exit_val = pos.qty * price
+        f_rate = cost.tp_fee if passive_exit else cost.market_fee
+        s_rate = cost.tp_slip if passive_exit else cost.market_slip
+        exit_fee = exit_val * f_rate
+        exit_slip = exit_val * s_rate
+        total_fees = pos.fees + exit_fee
+        total_slip = pos.slippage + exit_slip
+        net = gross - total_fees - total_slip + pos.funding
+        cash += gross - exit_fee - exit_slip
+        trades.append(
+            dict(
+                pair=pair,
+                timeframe=timeframe,
+                side="long" if pos.side == 1 else "short",
+                entry_time=pos.entry_time,
+                exit_time=ts,
+                entry_price=pos.entry_price,
+                exit_price=float(price),
+                exit_reason=reason,
+                qty=pos.qty,
+                notional=pos.notional,
+                gross=float(gross),
+                fees=float(total_fees),
+                slippage=float(total_slip),
+                funding=float(pos.funding),
+                net=float(net),
+                bars_held=pos.bars_held,
+            )
+        )
+
+    def mark_nav(i: int, use_close: bool) -> float:
+        total = cash
+        for pair, pos in positions.items():
+            px = data[pair][3 if use_close else 0][i]
+            if np.isfinite(px):
+                total += pos.side * pos.qty * (px - pos.entry_price)
+        return total
+
+    any_entry = np.zeros(n, dtype=bool)
+    for pair in pairs:
+        any_entry[1:] |= data[pair][6][:-1] | data[pair][7][:-1]
+    signal_bars = np.flatnonzero(any_entry)
+    sig_ptr = 0
+    num_signals = len(signal_bars)
+
+    i = 0
+    while i < n:
+        if not positions and not pending:
+            while sig_ptr < num_signals and signal_bars[sig_ptr] < i:
+                sig_ptr += 1
+            nxt = int(signal_bars[sig_ptr]) if sig_ptr < num_signals else n
+            if nxt > i:
+                navs[i + 1 : nxt + 1] = cash
+                i = nxt
+                continue
+        ts = int(grid[i].timestamp())
+
+        # 1) Exact-open funding settlement for carried-in positions.
+        for pair, pos in positions.items():
+            adj = -pos.side * pos.qty * data[pair][8][i]
+            pos.funding += adj
+            cash += adj
+
+        # 2) Gap stops and max-hold exits at open.
+        for pair in list(positions):
+            pos = positions[pair]
+            op, _, _, _, vol = (data[pair][c][i] for c in range(5))
+            if not (np.isfinite(op) and vol > 0):
+                continue
+            if pos.side * (op - pos.stop) <= 0:
+                close_pos(pair, op, ts, "trail_gap" if pos.trail_armed else "stop_gap", False)
+            elif params.max_hold_bars > 0 and pos.bars_held >= params.max_hold_bars:
+                close_pos(pair, op, ts, "time_limit", False)
+
+        # 3) Post new passive entry limits from previous CLOSED bar (reserve capacity slot).
+        if i > 0:
+            for pair in pairs:
+                if pair in positions or pair in pending:
+                    continue
+                go_long = bool(data[pair][6][i - 1])
+                go_short = bool(data[pair][7][i - 1])
+                if go_long == go_short:
+                    continue
+                side = 1 if go_long else -1
+                active_count = len(positions) + len(pending)
+                if active_count >= max_open:
+                    skipped["max_open"] += 1
+                    continue
+                same_side = sum(p.side == side for p in positions.values()) + sum(
+                    s == side for s, _, _ in pending.values()
+                )
+                if same_side >= max_same_side:
+                    skipped["max_same_side"] += 1
+                    continue
+                op, _, _, _, vol = (data[pair][c][i] for c in range(5))
+                prev_close = data[pair][3][i - 1]
+                if not (np.isfinite(op) and op > 0 and np.isfinite(prev_close) and prev_close > 0 and vol > 0):
+                    skipped["no_print"] += 1
+                    continue
+                used = sum(
+                    p.qty * (data[pn][0][i] if np.isfinite(data[pn][0][i]) else p.entry_price)
+                    for pn, p in positions.items()
+                ) + len(pending) * notional
+                if used + notional > 0.99 * mark_nav(i, False):
+                    skipped["capital"] += 1
+                    continue
+                limit_px = float(min(op, prev_close) if side == 1 else max(op, prev_close))
+                pending[pair] = (side, limit_px, i + limit_ttl_bars - 1)
+                stats["limit_signals"] += 1
+
+        # 4) Check strict trade-through fills for active limit orders.
+        for pair in list(pending):
+            side, limit_px, expires_at = pending[pair]
+            _, hi, lo, _, vol = (data[pair][c][i] for c in range(5))
+            filled = (
+                np.isfinite(hi)
+                and np.isfinite(lo)
+                and vol > 0
+                and ((lo < limit_px) if side == 1 else (hi > limit_px))
+            )
+            if filled:
+                del pending[pair]
+                qty = notional / limit_px
+                entry_fee = notional * cost.entry_fee
+                entry_slip = notional * cost.entry_slip
+                cash -= entry_fee + entry_slip
+                positions[pair] = _OpenPos(
+                    pair=pair,
+                    side=side,
+                    entry_time=ts,
+                    entry_price=limit_px,
+                    qty=float(qty),
+                    notional=float(notional),
+                    stop=float(limit_px * (1.0 - side * params.stop_pct)),
+                    target=float(limit_px * (1.0 + side * params.tp_pct)),
+                    fees=float(entry_fee),
+                    slippage=float(entry_slip),
+                )
+                stats["limit_filled"] += 1
+            elif i >= expires_at:
+                del pending[pair]
+                stats["limit_expired"] += 1
+
+        # 5) Intrabar funding settlements before intrabar exits.
+        for pair, pos in positions.items():
+            adj = -pos.side * pos.qty * data[pair][9][i]
+            pos.funding += adj
+            cash += adj
+
+        # 6) Intrabar exits (stop always beats target; TP needs strict trade-through).
+        for pair in list(positions):
+            pos = positions[pair]
+            _, hi, lo, cl, vol, atr_f = (data[pair][c][i] for c in range(6))
+            pos.bars_held += 1
+            if not (np.isfinite(hi) and np.isfinite(lo) and vol > 0):
+                continue
+            worst = lo if pos.side == 1 else hi
+            best = hi if pos.side == 1 else lo
+            if pos.side * (worst - pos.stop) <= 0:
+                close_pos(
+                    pair, pos.stop, ts + step_s - 1, "trail" if pos.trail_armed else "stop", False
+                )
+                continue
+            if params.exit_mode == "fixed":
+                if pos.bars_held > 1 and pos.side * (best - pos.target) > 0:
+                    close_pos(pair, pos.target, ts + step_s - 1, "target", True)
+                    continue
+            elif pos.bars_held > 1:
+                round_trip = cost.entry_fee + cost.entry_slip + cost.tp_fee + cost.tp_slip
+                net_pct = pos.side * (cl - pos.entry_price) / pos.entry_price - round_trip
+                if not pos.trail_armed and net_pct >= params.tp_pct:
+                    pos.trail_armed = True
+                    lock_px = pos.entry_price * (
+                        1.0 + pos.side * params.tp_pct * params.trail_lock_ratio
+                    )
+                    pos.stop = max(pos.stop, lock_px) if pos.side == 1 else min(pos.stop, lock_px)
+                if pos.trail_armed and np.isfinite(atr_f) and atr_f > 0:
+                    cand = cl - pos.side * params.trail_atr_mult * atr_f
+                    lock_px = pos.entry_price * (
+                        1.0 + pos.side * params.tp_pct * params.trail_lock_ratio
+                    )
+                    bound = max(lock_px, cand) if pos.side == 1 else min(lock_px, cand)
+                    pos.stop = max(pos.stop, bound) if pos.side == 1 else min(pos.stop, bound)
+
+        if i + 1 == n:
+            for pair in list(positions):
+                cl = data[pair][3][i]
+                if np.isfinite(cl) and cl > 0:
+                    close_pos(pair, cl, ts + step_s - 1, "end_of_study", False)
+
+        navs[i + 1] = mark_nav(i, True)
+        i += 1
+
+    expected = wallet + sum(t["net"] for t in trades)
+    if not np.isclose(navs[-1], expected, atol=1e-7, rtol=1e-10):
+        raise RuntimeError(f"Pullback limit ledger mismatch: {navs[-1]} vs {expected}")
+    index = pd.date_range(start_ts, periods=n + 1, freq=pd.Timedelta(seconds=step_s))
+    nets = sorted((t["net"] for t in trades), reverse=True)
+    sigs = int(stats["limit_signals"])
+    fills = int(stats["limit_filled"])
+    return {
+        "equity": pd.Series(navs, index=index, name="equity"),
+        "trades": trades,
+        "skipped": dict(skipped),
+        "ex_top3_net": float(sum(nets[3:])) if len(nets) > 3 else 0.0,
+        "limit_signals": sigs,
+        "limit_filled": fills,
+        "limit_expired": int(stats["limit_expired"]),
+        "fill_rate": float(fills / sigs) if sigs else 0.0,
+    }

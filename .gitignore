@@ -194,6 +194,8 @@ docker-compose-*.yml
 !/scripts/compare_portfolio_candidates.py
 !/scripts/analyze_swing_attribution.py
 !/scripts/run_momentum_deadband_study.py
+!/scripts/run_pullback_limit_study.py
+!/scripts/run_regime_hysteresis_study.py
 !/scripts/run_trend_pullback_study.py
 !/scripts/start_viewer.sh
 !/scripts/start_paper_bot.sh

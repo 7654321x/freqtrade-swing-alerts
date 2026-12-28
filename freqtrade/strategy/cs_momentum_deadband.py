@@ -47,11 +47,13 @@ from freqtrade.strategy.swing_candidate_replay import COST_PROFILES
 
 @dataclass(frozen=True)
 class DeadbandParams:
-    """Opt-in friction and carry controls; defaults match archived v1.22 exactly."""
+    """Opt-in friction, regime-hysteresis and carry controls; defaults match archived v1.22."""
 
     rebalance_band: float = 0.0
     carry_days: int = 0
     carry_weight: float = 0.0
+    regime_confirm_days: int = 1
+    regime_buffer_pct: float = 0.0
 
     def __post_init__(self):
         if not np.isfinite(self.rebalance_band) or not 0.0 <= self.rebalance_band < 1.0:
@@ -62,9 +64,145 @@ class DeadbandParams:
             raise ValueError("carry_weight must be a finite non-negative number")
         if self.carry_weight > 0.0 and self.carry_days < 1:
             raise ValueError("carry_days must be >= 1 when carry_weight > 0")
+        if type(self.regime_confirm_days) is not int or self.regime_confirm_days < 1:
+            raise ValueError("regime_confirm_days must be an integer >= 1")
+        if not np.isfinite(self.regime_buffer_pct) or not 0.0 <= self.regime_buffer_pct < 0.25:
+            raise ValueError("regime_buffer_pct must satisfy 0 <= buffer < 0.25")
 
 
 DEFAULT_DEADBAND = DeadbandParams()
+
+
+def apply_regime_hysteresis(
+    btc_market,
+    base_panel: MomentumPanel,
+    *,
+    params: MomentumParams = DEFAULT_PARAMS,
+    confirm_days: int = 1,
+    buffer_pct: float = 0.0,
+) -> tuple[MomentumPanel, int]:
+    """Return a cloned panel with smoothed BTC regimes and switch count.
+
+    Strictly causal: each day's regime at UTC 00:00 uses only BTC daily closes
+    completed before that midnight. `buffer_pct` applies a Schmitt trigger around
+    EMA50; `confirm_days` requires consecutive daily observations before switching.
+    """
+    if confirm_days == 1 and buffer_pct == 0.0:
+        # Count raw regime transitions for apples-to-apples reporting.
+        btc_idx = next(
+            (j for j, c in enumerate(base_panel.coins) if c.split("/")[0] in ("BTC", "BTCUSDT")),
+            None,
+        )
+        switches = 0
+        prev = None
+        if btc_idx is not None:
+            for ts in sorted(base_panel.daily):
+                row = base_panel.daily[ts]
+                if btc_idx not in row:
+                    continue
+                cur = row[btc_idx][4]
+                if prev is not None and cur != prev:
+                    switches += 1
+                prev = cur
+        return base_panel, switches
+
+    btc_idx = next(
+        (j for j, c in enumerate(base_panel.coins) if c.split("/")[0] in ("BTC", "BTCUSDT")), None
+    )
+    if btc_idx is None:
+        raise ValueError("BTC history required for regime hysteresis")
+
+    import talib
+
+    frame = _daily(btc_market.candles, params)
+    price = frame["close"].to_numpy(dtype=float)
+    e20 = talib.EMA(price, timeperiod=20)
+    e50 = talib.EMA(price, timeperiod=50)
+
+    # Step 1: Schmitt-trigger raw classification using EMA50 hysteresis band.
+    raw_states: dict[int, str] = {}
+    state = "warmup"
+    for ts, px, fast, slow in zip(frame.index, price, e20, e50, strict=True):
+        epoch = int(ts.timestamp())
+        if not np.isfinite(slow):
+            raw_states[epoch] = "warmup"
+            continue
+        if buffer_pct == 0.0:
+            if px > slow and fast > slow:
+                state = "bull"
+            elif px < slow and fast < slow:
+                state = "bear"
+            else:
+                state = "transition"
+        else:
+            if state == "bull":
+                if px < slow * (1.0 - buffer_pct) or fast <= slow:
+                    state = "bear" if (px < slow * (1.0 - buffer_pct) and fast < slow) else "transition"
+            elif state == "bear":
+                if px > slow * (1.0 + buffer_pct) or fast >= slow:
+                    state = "bull" if (px > slow * (1.0 + buffer_pct) and fast > slow) else "transition"
+            else:
+                if px > slow * (1.0 + buffer_pct) and fast > slow:
+                    state = "bull"
+                elif px < slow * (1.0 - buffer_pct) and fast < slow:
+                    state = "bear"
+                else:
+                    state = "transition"
+        raw_states[epoch] = state
+
+    # Step 2: Consecutive-day confirmation before changing active regime.
+    daily: dict[int, dict[int, tuple]] = {ts: dict(row) for ts, row in base_panel.daily.items()}
+    confirmed = "warmup"
+    pending: str | None = None
+    streak = 0
+    switches = 0
+    for epoch in sorted(daily):
+        row = daily[epoch]
+        if btc_idx not in row:
+            continue
+        raw = raw_states.get(epoch, row[btc_idx][4])
+        if raw == "warmup" or confirmed == "warmup":
+            confirmed = raw
+            pending = None
+            streak = 0
+        elif raw == confirmed:
+            pending = None
+            streak = 0
+        elif confirm_days <= 1:
+            confirmed = raw
+            switches += 1
+            pending = None
+            streak = 0
+        else:
+            if raw == pending:
+                streak += 1
+            else:
+                pending = raw
+                streak = 1
+            if streak >= confirm_days:
+                confirmed = raw
+                switches += 1
+                pending = None
+                streak = 0
+        score, vol, last_rate, atr, _ = row[btc_idx]
+        row[btc_idx] = (score, vol, last_rate, atr, confirmed)
+
+    return (
+        MomentumPanel(
+            base_panel.coins,
+            base_panel.index,
+            base_panel.windows,
+            base_panel.opening,
+            base_panel.high,
+            base_panel.low,
+            base_panel.close,
+            base_panel.volume,
+            base_panel.opening_credit,
+            base_panel.intrabar_credit,
+            daily,
+        ),
+        switches,
+    )
 
 
 def _funding_sum_before(rates: pd.Series, days_index: pd.DatetimeIndex, carry_days: int) -> pd.Series:
@@ -375,6 +513,8 @@ def replay_momentum_deadband(
     stats["rebalance_band"] = deadband.rebalance_band
     stats["carry_days"] = deadband.carry_days
     stats["carry_weight"] = deadband.carry_weight
+    stats["regime_confirm_days"] = deadband.regime_confirm_days
+    stats["regime_buffer_pct"] = deadband.regime_buffer_pct
     index = pd.date_range(pd.Timestamp(start, unit="s", tz="UTC"), periods=len(navs), freq="h")
     result = {
         "equity": pd.Series(navs, index=index, name="equity"),

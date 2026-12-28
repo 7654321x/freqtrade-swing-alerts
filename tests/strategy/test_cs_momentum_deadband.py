@@ -15,6 +15,7 @@ from freqtrade.strategy.cs_momentum import (
 from freqtrade.strategy.cs_momentum_deadband import (
     DeadbandParams,
     _apply_weights_deadband,
+    apply_regime_hysteresis,
     prepare_carry_momentum,
     replay_momentum_deadband,
 )
@@ -168,3 +169,46 @@ class DeadbandTests(TestCase):
         )
         total = sum(p.qty * 100.0 for p in book.positions.values())
         self.assertLessEqual(total, 1000.0 + 1e-6)
+
+    def test_regime_hysteresis_reduces_whipsaw_and_is_causal(self):
+        # Construct BTC daily prices oscillating around EMA50 after warmup.
+        days = 110
+        n = days * 24
+        idx = pd.date_range("2023-01-01", periods=n, freq="h", tz="UTC")
+        d_px = np.array([100.0] * 60 + [100.0 + (0.8 if d % 2 == 0 else -0.8) for d in range(50)])
+        close = np.repeat(d_px, 24)
+        op = np.r_[close[:1], close[:-1]]
+        frame = pd.DataFrame(
+            {
+                "date": idx,
+                "open": op,
+                "high": np.maximum(op, close) + 0.1,
+                "low": np.minimum(op, close) - 0.1,
+                "close": close,
+                "volume": 100.0,
+            }
+        )
+        rates = pd.Series(0.0, index=idx[::8])
+        btc = SimpleNamespace(candles=frame, funding_rates=rates, funding=rates)
+        base_panel = prepare_momentum({"BTC": btc}, params=DEFAULT_PARAMS)
+        _, raw_sw = apply_regime_hysteresis(btc, base_panel, confirm_days=1, buffer_pct=0.0)
+        conf_panel, conf_sw = apply_regime_hysteresis(btc, base_panel, confirm_days=3, buffer_pct=0.0)
+        buf_panel, buf_sw = apply_regime_hysteresis(btc, base_panel, confirm_days=1, buffer_pct=0.02)
+        self.assertGreater(raw_sw, 5)
+        self.assertLess(conf_sw, raw_sw)
+        self.assertLess(buf_sw, raw_sw)
+
+        # Mutating future BTC bars must not change earlier smoothed regimes.
+        cut_day = 85
+        mut_frame = frame.copy()
+        mut_frame.loc[cut_day * 24 :, ["open", "high", "low", "close"]] *= 2.0
+        mut_btc = SimpleNamespace(candles=mut_frame, funding_rates=rates, funding=rates)
+        mut_panel, _ = apply_regime_hysteresis(mut_btc, base_panel, confirm_days=3, buffer_pct=0.02)
+        cur_panel, _ = apply_regime_hysteresis(btc, base_panel, confirm_days=3, buffer_pct=0.02)
+        cut_epoch = START + cut_day * 86400
+        for ep in sorted(cur_panel.daily):
+            if ep <= cut_epoch:
+                self.assertEqual(cur_panel.daily[ep][0][4], mut_panel.daily[ep][0][4])
+        # Keep references used cleanly.
+        self.assertIsNotNone(conf_panel)
+        self.assertIsNotNone(buf_panel)
