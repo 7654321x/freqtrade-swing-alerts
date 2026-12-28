@@ -166,6 +166,7 @@ docker-compose-*.yml
 !/user_data/strategies/Swing4hPaper.py
 !/user_data/strategies/Swing5mPaper.py
 !/user_data/strategies/RuleBacktestStrategy.py
+!/user_data/strategies/TrendPullback4hPaper.py
 
 !/docs/
 /docs/*
@@ -192,6 +193,8 @@ docker-compose-*.yml
 !/scripts/batch_swing_5m_study.py
 !/scripts/compare_portfolio_candidates.py
 !/scripts/analyze_swing_attribution.py
+!/scripts/run_momentum_deadband_study.py
+!/scripts/run_trend_pullback_study.py
 !/scripts/start_viewer.sh
 !/scripts/start_paper_bot.sh
 
@@ -218,8 +221,10 @@ docker-compose-*.yml
 !/tests/strategy/test_check_swing_alerts.py
 !/tests/strategy/test_price_action.py
 !/tests/strategy/test_cs_momentum.py
+!/tests/strategy/test_cs_momentum_deadband.py
 !/tests/strategy/test_cs_weekly.py
 !/tests/strategy/test_funding_reversal.py
+!/tests/strategy/test_trend_pullback.py
 
 # Local secrets, caches, reports, and databases are never project sources.
 .env*
