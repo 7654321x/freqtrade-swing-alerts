@@ -1484,6 +1484,13 @@ test('chart legend sits outside chart-stage and price-scale controls stay reacha
   assert.match(app, /scaleMargins:\s*\{\s*top:\s*0\.16,\s*bottom:\s*0\.14\s*\}/);
 });
 
+test('default watchlist includes Binance gold and silver USDT perpetuals', () => {
+  const app = swingSource('app.js');
+  const line = app.match(/const defaultSymbols = \[[^\]]+\];/)?.[0] ?? '';
+  assert.ok(line.includes("'XAUUSDT'"), 'missing XAUUSDT in defaultSymbols');
+  assert.ok(line.includes("'XAGUSDT'"), 'missing XAGUSDT in defaultSymbols');
+});
+
 test('separate BOLL switches preserve alert baseline and never fetch when toggled',()=>{
   const src=swingSource('app.js');
   const part=src.slice(src.indexOf('function setIndicator('),src.indexOf("byId('toggle-ma').onclick"));

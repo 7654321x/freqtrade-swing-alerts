@@ -15,7 +15,7 @@ import { localLogin } from './session.js';
 const byId = id => document.getElementById(id);
 const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 const extendedChan = new URLSearchParams(location.search).get('extended') === 'true';
-const defaultSymbols = ['ETHUSDT', 'BTCUSDT', 'SOLUSDT', 'BNBUSDT', 'SKHYNIXUSDT', 'MUUSDT', 'SNDKUSDT', 'NVDAUSDT', 'ANTUSDT'];
+const defaultSymbols = ['ETHUSDT', 'BTCUSDT', 'SOLUSDT', 'BNBUSDT', 'SKHYNIXUSDT', 'MUUSDT', 'SNDKUSDT', 'NVDAUSDT', 'ANTUSDT', 'XAUUSDT', 'XAGUSDT'];
 let activeSymbol = defaultSymbols[0];
 byId('history-open').onclick=()=>{
   const query=new URLSearchParams({symbol:activeSymbol});
