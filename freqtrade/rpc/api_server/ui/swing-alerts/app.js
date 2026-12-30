@@ -1,4 +1,4 @@
-import { CandlestickSeries, HistogramSeries, LineSeries, LineStyle, createChart } from './chart.mjs';
+import { CandlestickSeries, HistogramSeries, LineSeries, LineStyle, PriceScaleMode, createChart } from './chart.mjs';
 import {
   chartView, drawRegistryOverlay, weeklyScaleRange, strategySummary, candlePriceDigits, orderPrice,
   indexQuantMarkers, quantMarkerDetail, markerHitChoice, markerCycleMembers, hitRegistryAt, chooseStrategy, strategyTimeframe, layerVisible, areaText, chanSummary, activePullback, chanBadges, chaseText, chanPointLabel,
@@ -62,7 +62,41 @@ const formatter = new Intl.DateTimeFormat('zh-CN', timeOptions);
 const seenFormatter = new Intl.DateTimeFormat('zh-CN', { ...timeOptions, second: '2-digit' });
 const stamp = t => formatter.format(t * 1000);
 const volume = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 2 });
-const price = n => n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+let orderDigits = null;
+const priceDigits = n => {
+  if (Number.isInteger(orderDigits)) return Math.min(8, Math.max(2, orderDigits));
+  if (Number.isFinite(n) && n !== 0 && Math.abs(n) < 1) {
+    return Math.min(8, Math.max(2, Math.ceil(-Math.log10(Math.abs(n))) + 2));
+  }
+  return 2;
+};
+const price = n => {
+  if (!Number.isFinite(n)) return '—';
+  const digits = priceDigits(n);
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+};
+const logScaleKey = 'swing:log-scale';
+let logScale = false;
+let appliedPriceDigits = 2;
+let latestJump = null;
+try { logScale = localStorage.getItem(logScaleKey) === '1'; } catch { /* session only */ }
+function detectPriceJump(items, threshold = 3) {
+  let jump = null;
+  for (let i = 1; i < items.length; i++) {
+    const prev = items[i - 1].close, curr = items[i].close;
+    if (prev > 0 && curr > 0 && Math.max(curr / prev, prev / curr) >= threshold) jump = items[i];
+  }
+  return jump;
+}
+function updateJumpNotice() {
+  const node = byId('jump-notice');
+  if (!node) return;
+  node.hidden = !latestJump;
+  if (!latestJump) return;
+  const day = stamp(latestJump.time).slice(0, 5);
+  setText(node, logScale ? '含跳变 ' + day : '含跳变 ' + day + ' · 对数');
+  node.title = '检测到相邻 K 线价格跳变 ≥3 倍（可能为未复权拆股/合股），点击切换对数坐标';
+}
 const up = '#009879';
 const down = '#df4561';
 const chartStage = byId('chart-stage');
@@ -123,6 +157,19 @@ const candles = chart.addSeries(CandlestickSeries, {
   priceFormat: { type: 'custom', formatter: price, minMove: 0.01 },
 });
 let volumes;
+function applyScaleMode() {
+  candles.priceScale().applyOptions({
+    mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+  });
+  const btn = byId('scale-log');
+  if (btn) btn.setAttribute('aria-pressed', String(logScale));
+  updateJumpNotice();
+}
+function resetAutoScale() {
+  candles.priceScale().applyOptions({ autoScale: true });
+  studies[0]?.series.priceScale().applyOptions({ autoScale: true });
+}
+applyScaleMode();
 const volumePoint = b => ({time:b.time,value:b.volume,color:b.close>=b.open?up+'88':down+'88'});
 let badgeBounds = [];
 const draw = alertOverlay(chart, candles, price, stamp, () => badgeBounds, (ctx, size) => {
@@ -193,7 +240,7 @@ let kGuide;
 let data;
 let bars = [];
 let barsByTime = new Map();
-let orderDigits = null, quantEventsByTime = new Map(), quantTradesById = new Map(), quantMarkersById = new Map();
+let quantEventsByTime = new Map(), quantTradesById = new Map(), quantMarkersById = new Map();
 let markerCycle = null;
 let timeframe = '4h';
 let span = views[timeframe][1][0];
@@ -592,7 +639,7 @@ function renderStudy(replace=true) {
       if (next==='kdj') kGuide=chart.addSeries(LineSeries,{...guideOptions},1);
       chart.panes()[0].setStretchFactor(macd?7:3);
       chart.panes()[1].setStretchFactor(macd?3:1);
-      studies[0].series.priceScale().applyOptions({scaleMargins:{top:0.1,bottom:0.1}});
+      studies[0].series.priceScale().applyOptions({scaleMargins:{top:0.16,bottom:0.14}});
       for (const level of levels) studies[0].series.createPriceLine({
         price:level,color:macd?'#8596a2':'#b4c4cf',lineWidth:1,lineStyle:LineStyle.Dashed,axisLabelVisible:false});
     }
@@ -1025,6 +1072,13 @@ function display(result) {
   barsByTime = new Map(bars.map(b => [b.time, b]));
   orderDigits = Number.isInteger(result.price_decimals) && result.price_decimals>=0 && result.price_decimals<=12
     ? result.price_decimals : candlePriceDigits(bars);
+  const tickDigits = priceDigits();
+  if (tickDigits !== appliedPriceDigits) {
+    appliedPriceDigits = tickDigits;
+    candles.applyOptions({
+      priceFormat: { type: 'custom', formatter: price, minMove: 10 ** (-tickDigits) },
+    });
+  }
   quantEventsByTime = indexQuantMarkers(result.strategy,result.seconds);
   quantMarkersById = new Map(result.strategy.markers.map(m=>[m.id,m]));
   quantTradesById = new Map((result.strategy.drawer?.trades??[]).map(t=>[t.id,t]));
@@ -1063,6 +1117,8 @@ function display(result) {
   const last = bars.at(-1);
   setText(byId('next'), '下次收盘 ' + stamp(data.closed_through + data.seconds));
   if (changed) {
+    latestJump = detectPriceJump(bars);
+    updateJumpNotice();
     renderRanges();
     renderLab();
     candles.setData(bars);
@@ -1304,7 +1360,15 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     setMore(false);
     byId('more-toggle').focus();
+    return;
   }
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  const tag = event.target?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
+  const key = event.key.toLowerCase();
+  if (key === 'l') byId('scale-log')?.click();
+  else if (key === 'a') byId('scale-auto')?.click();
+  else if (key === 'r') byId('latest')?.click();
 });
 const strategyNotice = byId('strategy-notice');
 let noticeTimer;
@@ -1506,6 +1570,15 @@ byId('latest').onclick = () => {
   range();
   updateSelection(true);
 };
+byId('scale-auto').onclick = () => resetAutoScale();
+const toggleLogScale = () => {
+  logScale = !logScale;
+  try { localStorage.setItem(logScaleKey, logScale ? '1' : '0'); } catch { /* session only */ }
+  applyScaleMode();
+  resetAutoScale();
+};
+byId('scale-log').onclick = toggleLogScale;
+byId('jump-notice').onclick = toggleLogScale;
 byId('refresh').onclick = refresh;
 // Quote polling is independent of current-chart notifications. Every visible tick
 // makes at most one request; a stale batch can never overwrite a newer selection.
@@ -1678,6 +1751,8 @@ function changeMarket(locate = false) {
   live = false;
   byId('preview').hidden = true;
   byId('quality').hidden = true;
+  latestJump = null;
+  updateJumpNotice();
   tellHost('state', { text: '切换行情中', state: '', reset: true });
   data = selected = hover = tradeId = selectedRegistryMarker = null;
   hits = [];

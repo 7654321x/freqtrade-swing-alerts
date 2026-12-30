@@ -1451,6 +1451,39 @@ test('range preset switches re-enable Y-axis autoscaling on main and study panes
   assert.deepEqual(JSON.parse(JSON.stringify(scales)), [['candles', { autoScale: true }], ['study', { autoScale: true }]]);
 });
 
+test('price formatter adapts to sub-dollar decimals and jump detection spots splits', () => {
+  const src = swingSource('app.js');
+  const pricePart = src.slice(src.indexOf('const priceDigits ='), src.indexOf('const logScaleKey ='));
+  const jumpPart = src.match(/function detectPriceJump\([\s\S]*?\r?\n\}/)?.[0] ?? '';
+  assert.ok(jumpPart.startsWith('function detectPriceJump('));
+  const state = { orderDigits: 5 };
+  const api = runInNewContext(pricePart + jumpPart + ';({ priceDigits, price, detectPriceJump })', state);
+  assert.equal(api.price(0.01357), '0.01357');
+  assert.equal(api.price(Number.NaN), '—');
+  state.orderDigits = 1;
+  assert.equal(api.price(48023.8), '48,023.80');
+  state.orderDigits = null;
+  assert.equal(api.price(0.00234), '0.00234');
+  assert.equal(api.detectPriceJump([{ time: 1, close: 100 }, { time: 2, close: 125 }]), null);
+  assert.equal(api.detectPriceJump([{ time: 1, close: 749.14 }, { time: 2, close: 91.58 }]).time, 2);
+});
+
+test('chart legend sits outside chart-stage and price-scale controls stay reachable', () => {
+  const html = swingSource('index.html');
+  const stageStart = html.indexOf('id="chart-stage"');
+  const keyAt = html.indexOf('id="chan-key"');
+  const footerAt = html.indexOf('id="chart-footer"');
+  const studyAt = html.indexOf('id="study-hud"');
+  assert.ok(stageStart > 0 && studyAt > stageStart && keyAt > studyAt && footerAt > keyAt);
+  const stageSlice = html.slice(stageStart, keyAt);
+  assert.ok(stageSlice.includes('id="chart"') && stageSlice.includes('id="study-hud"'));
+  assert.match(html, /id="scale-auto"/);
+  assert.match(html, /id="scale-log"/);
+  assert.match(html, /id="jump-notice"/);
+  const app = swingSource('app.js');
+  assert.match(app, /scaleMargins:\s*\{\s*top:\s*0\.16,\s*bottom:\s*0\.14\s*\}/);
+});
+
 test('separate BOLL switches preserve alert baseline and never fetch when toggled',()=>{
   const src=swingSource('app.js');
   const part=src.slice(src.indexOf('function setIndicator('),src.indexOf("byId('toggle-ma').onclick"));

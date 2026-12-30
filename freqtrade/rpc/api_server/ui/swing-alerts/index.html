@@ -173,11 +173,11 @@
             <div id="risk-levels" role="status">正在计算本根预警位</div>
           </div>
           <div class="study-hud" id="study-hud" hidden><div id="values" aria-label="副图指标读数"></div></div>
-          <div id="chan-key" hidden>
-            <span id="advance-key"><i>盘中顶/底</i>未收盘，可能撤回 <i>套·顶空/底多</i>次级别已收盘确认</span>
-            <span>顶底标在极值处</span><span id="confirm-key">蓝勾标在确认收盘价，点击查看时间</span>
-            <span id="leg-key">虚线末笔可延伸</span><span id="zone-key">笔中枢</span>
-          </div>
+        </div>
+        <div id="chan-key" hidden>
+          <span id="advance-key"><i>盘中顶/底</i>未收盘，可能撤回 <i>套·顶空/底多</i>次级别已收盘确认</span>
+          <span>顶底标在极值处</span><span id="confirm-key">蓝勾标在确认收盘价，点击查看时间</span>
+          <span id="leg-key">虚线末笔可延伸</span><span id="zone-key">笔中枢</span>
         </div>
         <div class="foot" id="chart-footer">
           <div id="ranges" class="switches" role="group" aria-label="显示时间段"></div>
@@ -185,8 +185,12 @@
           <div class="foot-meta">
             <span id="strategy-notice" role="status" hidden></span><span id="closed">正在核对收盘</span>
             <span id="preview" role="status" hidden></span>
-            <span id="next"></span><span id="quality" hidden></span>
+            <span id="next"></span><button id="jump-notice" type="button" hidden></button><span id="quality" hidden></span>
             <time id="clock" aria-label="北京时间"></time>
+            <div class="scale-controls" role="group" aria-label="价格坐标模式">
+              <button id="scale-auto" type="button" title="自动缩放价格轴（A）" aria-label="自动缩放价格轴">自动</button>
+              <button id="scale-log" type="button" aria-pressed="false" title="切换对数坐标，适合拆股或大跨度行情（L）" aria-label="对数坐标">对数</button>
+            </div>
             <button id="latest">回到最新</button>
           </div>
         </div>
