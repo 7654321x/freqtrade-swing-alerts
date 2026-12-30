@@ -73,7 +73,7 @@ const chart = createChart(chartHost, {
   height: Math.max(240, chartStage.clientHeight),
   layout: { textColor: '#687b87', fontSize: 12, attributionLogo: true },
   grid: { vertLines: { color: '#f0f3f5' }, horzLines: { color: '#e9eef0' } },
-  rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.16, bottom: 0.28 } },
+  rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.2 } },
   timeScale: {
     timeVisible: true, secondsVisible: false, borderColor: '#e4ecef', minBarSpacing: 0.7,
     lockVisibleTimeRangeOnResize: true,
@@ -432,6 +432,7 @@ function renderMainIndicators(replace=true) {
       mainSeries.set(type,defs.map(([key,label,color])=>({key,label,color,series:chart.addSeries(LineSeries,{
         color,lineWidth:1.5,lineStyle:type==='boll'&&key==='mid'?LineStyle.Dashed:LineStyle.Solid,
         priceLineVisible:false,lastValueVisible:false,crosshairMarkerRadius:2,
+        autoscaleInfoProvider:()=>null,
       })})));
     }
     const map=indicatorMap(type);
@@ -618,6 +619,8 @@ function range(at) {
   rangeAnchor = at;
   const window = visibleWindow(bars, span, at);
   if (!window) return;
+  candles.priceScale().applyOptions({ autoScale: true });
+  studies[0]?.series.priceScale().applyOptions({ autoScale: true });
   if (window.from === window.to) chart.timeScale().fitContent();
   else chart.timeScale().setVisibleRange(window);
 }

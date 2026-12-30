@@ -1422,14 +1422,33 @@ test('main indicator render lazily creates and removes series and reuses alert-b
   render();assert.deepEqual(calls,[]);assert.equal(added.length,0);
   env.preferences.ma=true;render(false);
   assert.deepEqual(calls,['ma']);assert.equal(added.length,1);assert.equal(added[0].sets[0][0].value,10);
+  assert.equal(added[0].opts.autoscaleInfoProvider(),null);
   env.preferences.boll=true;env.data.boll={lines:new Map([[1,{mid:11}]])};render(false);
   assert.deepEqual(calls,['ma']);assert.equal(added.length,2);assert.equal(added[1].sets[0][0].value,11);
+  assert.equal(added[1].opts.autoscaleInfoProvider(),null);
   assert.equal(added[0].updates.length,1);
   env.preferences.ma=false;env.preferences.vol=true;render(false);
   assert.equal(removed[0],added[0]);assert.equal(env.indicatorCache.has('ma'),false);
   assert.equal(added[2].type,'hist');assert.equal(added[2].sets[0][0].value,6);
   env.preferences.vol=false;env.preferences.boll=false;render(false);
-  assert.equal(removed.length,3);assert.equal(env.mainSeries.size,0);
+  assert.equal(added.length,3);assert.equal(removed.length,3);assert.equal(env.mainSeries.size,0);
+});
+
+test('range preset switches re-enable Y-axis autoscaling on main and study panes', () => {
+  const src = swingSource('app.js');
+  const part = src.match(/function range\([\s\S]*?\r?\n\}/)?.[0] ?? '';
+  assert.ok(part.startsWith('function range('));
+  const scales = [];
+  const makeScale = name => ({ applyOptions(opts) { scales.push([name, opts]); } });
+  const env = {
+    rangeAnchor: undefined, bars: [{ time: 10 }, { time: 20 }], span: 10, visibleWindow,
+    candles: { priceScale: () => makeScale('candles') },
+    studies: [{ series: { priceScale: () => makeScale('study') } }],
+    chart: { timeScale: () => ({ fitContent() {}, setVisibleRange() {} }) },
+  };
+  const fn = runInNewContext(part + ';range', env);
+  fn();
+  assert.deepEqual(JSON.parse(JSON.stringify(scales)), [['candles', { autoScale: true }], ['study', { autoScale: true }]]);
 });
 
 test('separate BOLL switches preserve alert baseline and never fetch when toggled',()=>{
